@@ -1,45 +1,107 @@
 # UsageBuddy
 
-**AI 사용량을 한눈에, 화면 한켠의 작은 친구.**
+**Codex 한도를 메뉴바에서, 여러 계정을 한눈에.**
 
-Codex 계정별 사용량·잔여 한도·초기화 시간을 상시 표시하는 local-first macOS 네이티브 HUD 프로젝트입니다.
+ChatGPT 구독으로 사용하는 Codex의 사용량·잔여 한도·초기화 시간을 보여주는 macOS 네이티브 앱입니다.
+SwiftUI와 AppKit으로 직접 구현하며, 사용자가 설치한 공식 Codex CLI로 조회합니다.
 
-## 현재 상태
+<p align="center">
+  <img src="docs/assets/menu-preview.png" width="420" alt="샘플 두 계정의 잔여 한도와 초기화 시간을 보여주는 간단한 UsageBuddy 클릭 메뉴">
+</p>
 
-**요구사항 분석 및 Phase 0 검증 계획 단계입니다. 실행 가능한 앱은 아직 없습니다.**
+<p align="center"><sub>샘플 화면입니다. 계정 이름·숫자·구간은 예시이며 실제로 제공되는 한도 구간을 표시합니다.</sub></p>
 
-- 초기 지원은 **ChatGPT 구독으로 사용하는 Codex**입니다.
-- **CodexBar를 의존성으로 사용하거나 코드를 가져오지 않고 직접 구현**합니다.
-- SwiftUI + AppKit으로 화면을 만들고, 공식 Codex CLI의 계정 한도 조회 인터페이스를 검증합니다.
-- 외부 백엔드·데이터베이스·Docker·Paseo 필수 의존성을 두지 않습니다.
-- Claude 및 다른 서비스는 추후 검토합니다.
+## 주요 기능
 
-## 목표하는 MVP
+| 기능 | 제공 내용 |
+| --- | --- |
+| 여러 계정 | 기존 Codex 로그인 프로필 추가·관리, 이메일 확인, 별명 설정 |
+| 메뉴바 맞춤 표시 | 계정별 아이콘·색상·순서·표시 여부, 이름 숨김, 표시할 한도 구간 선택 |
+| 간단한 클릭 메뉴 | 계정별 선택 구간의 퍼센트·게이지·초기화 시간, 새로고침·설정 |
+| 사용량 / 잔여량 | 표시 기준 전환, 실제 window/bucket 지원, 구독 플랜 확인 |
+| 한도 알림 | 잔여 10·20·30% 이하 알림, 새 주기와 잔여량 회복이 확인된 초기화 알림, 반복 방지 |
+| 연결 상태 진단 | 실패 이유·마지막 정상 조회·다음 재시도 시점, 연결별 다시 확인 |
+| 자동 실행·갱신 | 로그인 시 실행 옵션, 기본 60초 갱신, 절전 중 중지·복귀 처리 |
 
-- 다른 앱의 전체 화면과 Spaces에서도 확인 가능한 비활성 플로팅 HUD
-- 복수 Codex 계정의 사용 한도와 초기화 시각 표시
-- Ring / Bar, Horizontal / Vertical, Used / Remaining 전환
-- 자유 배치, 위치 저장·잠금, 클릭 통과와 메뉴바를 통한 복구
-- 자동·수동 갱신, 실패 시 마지막 정상 데이터 보존
-- 기본 설정 화면과 로컬 설정 저장
+조회 실패 시 같은 계정의 마지막 정상값을 유지하고 경고를 표시합니다. 계정 identity가 바뀌면 이전 데이터를 분리합니다.
+초기화 예정 시각이 지났다는 이유만으로 사용률을 0% 또는 100%로 바꾸지 않습니다.
 
-위 목록은 계획이며 구현 완료 목록이 아닙니다. 전체 화면 표시를 보장하기 전에 Chrome·IntelliJ에서 실제 검증합니다.
+## 사용하기
 
-## 개발 시작 순서
+1. 공식 Codex CLI에 **ChatGPT 구독 계정으로 로그인**합니다.
+2. UsageBuddy를 실행합니다. 메뉴바를 클릭하면 간단한 계정별 요약이 열립니다.
+3. **설정 → 계정**에서 기존 로그인 프로필을 추가하고, 별명·아이콘·색상·순서·메뉴바 표시 구간을 정합니다.
+4. **설정 → 일반**에서 자동 실행과 필요한 알림을 켭니다. 알림은 기본적으로 꺼져 있으며 최초 켜기에서 macOS 권한을 요청합니다.
 
-1. [요구사항](docs/requirements.md)과 [로드맵](docs/roadmap.md)을 확인합니다.
-2. [기술 검증 계획](docs/technical-validation.md)에 따라 오버레이와 Codex 조회를 각각 검증합니다.
-3. 결과로 [구조 초안](docs/architecture.md)과 [Provider 계약](docs/providers.md)을 확정합니다.
-4. 가상 데이터 UI → 실제 단일 계정 → 복수 계정 순서로 구현합니다.
+설정은 **일반 · 계정 · 메뉴바 표시**로 나뉩니다. 정보·종료·계정 관리 바로가기는 클릭 메뉴의 **더 보기(···)**에 있습니다.
+기본 계정 이름은 이메일이며 별명을 설정해도 설정의 계정 탭에서 이메일을 확인할 수 있습니다.
+기존 프로필 등록은 UsageBuddy의 조회 목록에 추가하는 동작입니다. 다른 앱의 계정을 전환하거나 로그아웃하지 않습니다.
 
-현재 빌드·실행 명령은 없습니다. 구현과 실제 실행 검증 이후 추가합니다.
+초기화 알림은 이전/현재 정상 조회를 비교합니다. 첫 조회, 초기화 시각 미제공, 회복을 확인할 수 없는 경우에는 보내지 않습니다.
+앱이 종료되어 있으면 한도를 감시하지 않습니다. 자세한 기준은 [알림 안내](docs/notifications.md)를 참고하세요.
+
+## 빌드와 실행
+
+Swift 6을 제공하는 macOS 개발 도구와 공식 Codex CLI가 필요합니다. 외부 Swift 패키지·CodexBar·백엔드·DB·Docker 의존성은 없습니다.
+Xcode 프로젝트 대신 Command Line Tools로 앱 번들을 빌드합니다.
+
+```sh
+git clone https://github.com/hyun-seung/usage-buddy.git
+cd usage-buddy
+sh scripts/build-app.sh
+```
+
+생성된 `.build/UsageBuddy.app`을 Finder에서 실행합니다. 계속 사용할 앱은 응용 프로그램 폴더에 복사한 뒤 그 위치에서 실행하고 자동 실행 옵션을 설정하세요.
+빌드 스크립트는 설치본을 자동으로 덮어쓰거나 자동 실행을 등록하지 않습니다.
+로컬 ad-hoc 서명으로 빌드하며 정식 서명·공증·배포 패키지는 아직 제공하지 않습니다.
+
+일반 실행은 기존 CLI 프로필의 실제 계정을 조회합니다. 인증 없는 샘플 화면은 다음과 같이 실행합니다.
+
+```sh
+.build/UsageBuddy.app/Contents/MacOS/UsageBuddy --preview
+.build/UsageBuddy.app/Contents/MacOS/UsageBuddy --preview --settings-tab general
+.build/UsageBuddy.app/Contents/MacOS/UsageBuddy --preview --preview-diagnostics
+```
+
+## 테스트와 현재 검증 범위
+
+```sh
+sh scripts/test.sh
+# GUI 세션이 필요한 샘플 메뉴바 검사
+.build/UsageBuddy.app/Contents/MacOS/UsageBuddy --smoke
+```
+
+합성 CLI를 사용하는 기본 테스트는 실계정이나 네트워크에 접근하지 않으며, 임시 설정과 fake 알림/로그인 항목 서비스를 사용합니다.
+모델·저장, RPC 오류·취소·identity 격리·동시성, 알림·초기화, 연결 진단과 자동 실행 제어를 검사합니다.
+실계정 검사용 `Tests/LiveCheck.swift`와 `Tests/MultiLiveCheck.swift`는 기본 테스트에 포함하지 않습니다.
+
+- 확인: macOS 27.2.1 arm64 / Swift 6.4.2·CLT에서 빌드, 실제 서로 다른 Codex 2계정 조회, 샘플 UI·GUI smoke.
+- 미완료: 장시간 native 인증 갱신 충돌, 실제 절전 왕복·노치/모니터별 UI, 실제 초기화 후 OS 배너 전달, 장시간 CPU·메모리 실측.
+- 최소 지원 macOS는 아직 확정하지 않았습니다. 메뉴바 자동 숨김·전체 화면 표시는 macOS 설정을 따릅니다.
+- 독립 HUD·추가 서비스·사용량 히스토리는 후속 범위입니다.
+
+세부 결과와 제한은 [기술 검증 기록](docs/technical-validation.md)에 구분합니다.
+
+## 데이터와 인증
+
+설정·계정별 상태를 로컬에서 관리합니다. 사용량 조회에는 Codex CLI의 서비스 네트워크 접근이 필요하며 별도 UsageBuddy 서버는 없습니다.
+토큰·원시 응답을 앱 로그에 남기거나 앱 설정으로 복사하지 않습니다. 이메일은 계정 식별 UI에 표시하며 시스템 알림에는 넣지 않습니다.
+앱이 저장하는 별명·계정별 표시 설정, 프로필 참조, 알림 중복 기록의 범위는 [구조](docs/architecture.md)와 [인증 경계](docs/providers.md)를 참고하세요.
+native CLI의 자동 토큰 갱신까지 금지하는 것은 아니며 다른 도구와의 장시간 갱신 충돌은 미검증입니다.
 
 ## 문서
 
-- [기능·비기능 요구사항](docs/requirements.md)
-- [아키텍처 및 설계 결정 초안](docs/architecture.md)
-- [Codex 사용량·인증 수집 계획](docs/providers.md)
-- [개발 단계 및 완료 조건](docs/roadmap.md)
-- [기술 검증 결과와 미검증 항목](docs/technical-validation.md)
+| 사용자 안내 | 설계·검증 |
+| --- | --- |
+| [메뉴바와 설정](docs/menubar-ui.md) | [요구사항](docs/requirements.md) |
+| [복수 계정·이메일·별명](docs/multi-account.md) | [아키텍처](docs/architecture.md) |
+| [부족·초기화 알림](docs/notifications.md) | [Codex Provider·인증](docs/providers.md) |
+| [연결 상태 진단](docs/connection-diagnostics.md) | [기술 검증 기록](docs/technical-validation.md) |
+| [로그인 시 자동 실행](docs/launch-at-login.md) | [로드맵](docs/roadmap.md) |
+| [다음 개선 후보](docs/improvement-review.md) | [초기 Phase 0 계획](docs/phase0-validation-plan.md) |
 
-공개 저장소와 오픈소스 라이선스 부여는 별개입니다. UsageBuddy의 배포 라이선스는 아직 결정하지 않았습니다.
+초기 조사·실험은 [단일 계정 연결 기록](docs/live-codex.md), [오버레이 실험](experiments/overlay-probe/README.md)에 보존합니다.
+
+## 라이선스
+
+공개 저장소이며 UsageBuddy의 배포 라이선스는 아직 결정하지 않았습니다. CodexBar의 라이브러리·CLI·소스를 가져오지 않고 직접 구현합니다.

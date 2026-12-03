@@ -1,36 +1,34 @@
-# 아키텍처 초안
+# 아키텍처
 
-상태: **설계 제안**. Phase 0 실제 검증 후 확정합니다. 현재 앱 코드와 최종 모듈 구조는 없습니다.
+상태: 메뉴바·복수 Codex 프로필 조회·설정·알림·연결 진단을 구현했습니다.
+기존 file 인증 범위에서 실제 2계정 조회를 확인했으며 독립 신규 로그인·장시간 인증 갱신 충돌은 미검증입니다.
 
 ## 기술 방향
 
-Swift + SwiftUI로 화면을, AppKit으로 비활성 패널과 메뉴바를 구현합니다.
+1차 제품은 메뉴바 상주형입니다. Swift + SwiftUI와 AppKit으로 메뉴바 요약·상세 메뉴를 구현합니다.
+초기 UI는 NSStatusItem + NSPopover + SwiftUI NSHostingController로 구현했습니다.
+비활성 NSPanel HUD는 후속 선택 기능으로 보류합니다.
 Swift Concurrency와 Foundation Process로 공식 Codex CLI의 stdio 프로토콜을 직접 다룹니다.
 CodexBar, Paseo, Node.js, 외부 Swift 패키지를 필수 의존성으로 추가하지 않습니다.
 
-초기에는 Xcode 앱 타깃과 테스트 타깃을 중심으로 구성하고, 제품 규모를 넘는 패키지 분리는 하지 않습니다.
+현재 CLT 환경에서 직접 빌드하는 앱 번들 스크립트와 모델 검사 실행기를 제공합니다. Xcode 타깃은 아직 없으며 제품 규모를 넘는 패키지 분리는 하지 않습니다.
 역사 데이터 저장은 필요가 생길 때 SQLite/SwiftData를 비교합니다. MVP에는 넣지 않습니다.
 
 ## 책임 경계
 
-```text
-UsageBuddy/
-  App/                  앱 생명주기, 메뉴바, 조립
-  Domain/               Account, UsageSnapshot, UsageLimit, UsageStatus
-  Application/          UsageStore, RefreshCoordinator, AccountManager
-  Infrastructure/
-    Codex/              CLI 탐색, stdio RPC, 응답 변환
-    Persistence/        UserDefaults, credential reference
-  Presentation/
-    Overlay/            NSPanel 관리, Ring/Bar, 레이아웃
-    Settings/           Accounts, Appearance, Overlay, General
-Tests/
-  Domain/
-  Codex/
-  Refresh/
-```
+| 파일 | 책임 |
+| --- | --- |
+| `Sources/UsageBuddy/main.swift` | 앱 조립·NSStatusItem·팝오버·설정/진단 창·절전/복귀·종료 |
+| `Model.swift` | 상태·설정 저장·계정별 대기열·갱신/backoff·표시 모델·연결 진단 |
+| `Profiles.swift` | 기존 프로필 탐색·참조와 연결별 runtime |
+| `CodexClient.swift` | 제한된 CLI 프로세스·JSONL RPC·응답 변환·identity binding |
+| `MenuView.swift` / `AccountManagerView.swift` | 간단 요약·설정 탭·계정 관리 |
+| `ConnectionDiagnosticsView.swift` | 연결별 상태·실패 안내·다시 확인 |
+| `UsageNotifications.swift` | 권한·부족/초기화 판정·중복 기록·OS 로컬 알림 |
+| `LoginLaunch.swift` | SMAppService와 로그인 시 자동 실행 상태 |
+| `AccountAppearance.swift` | 계정별 아이콘·색상 렌더링 |
+| `Tests/` | 모델·합성 RPC·fake OS 서비스 검사, 별도 실계정 검사 진입점 |
 
-위 경로는 예정 구조이며 아직 생성하거나 구현하지 않았습니다.
 Provider 경계는 유지하되 Codex 하나를 위해 플러그인 로더·서비스 레지스트리·별도 서버를 만들지 않습니다.
 
 ## 데이터 계약
@@ -41,11 +39,11 @@ Provider 경계는 유지하되 Codex 하나를 위해 플러그인 로더·서�
 - AccountUsageState: 마지막 정상 snapshot, 현재 조회 상태, 마지막 시도 시각, 다음 조회 가능 시각.
 
 현재 요청의 account ID·profile generation·identity를 결과에 묶습니다. 제거·재로그인·프로필 변경 후 도착한 예전 결과는 버립니다.
-email/별칭/경로 문자열 하나만으로 계정 동일성을 단정하지 않습니다. 안정적인 identity를 얻는 방법은 검증 과제입니다.
+email/별칭/경로 문자열 하나만으로 계정 동일성을 단정하지 않습니다. 현재 file 인증의 workspace+subject를 해시한 불투명 ID를 사용하고 요청 전후 binding과 CLI 응답을 대조합니다.
 
 ## 갱신 및 프로세스
 
-계정당 1개, 전체 최대 2개 동시 조회를 초기 제안으로 둡니다. 60초 cadence와 독립 backoff를 사용합니다.
+계정당 1개, 전체 최대 2개 동시 조회를 허용합니다. 60초 cadence와 독립 backoff를 사용합니다.
 수동 조회도 중복 요청과 rate limit 보호를 거칩니다. 수집기는 프로세스 종료를 확인한 뒤 슬롯을 반환합니다.
 stdout 메시지는 ID로 요청과 대응시키고 알림·불완전 줄·프로토콜 오류·출력 한도를 처리합니다.
 추가 모델 요청·대화 생성·프롬프트 전송·reset credit 사용은 조회 경로에서 하지 않습니다.
@@ -53,7 +51,15 @@ stdout 메시지는 ID로 요청과 대응시키고 알림·불완전 줄·프�
 실패한 계정은 마지막 정상값과 실패 상태를 함께 표시합니다.
 인증 identity가 불분명해지면 캐시를 격리합니다. 초기화 시각 도달은 재조회 신호일 뿐 사용률 변경 근거가 아닙니다.
 
-## 오버레이
+## 메뉴바 우선 경계
+
+메뉴가 닫혀 있어도 조회 상태는 Application 계층이 소유합니다. 메뉴를 여는 동작이 중복 조회를 만들지 않습니다.
+메뉴바 공간은 제한되므로 요약 대상·표시 폭은 작은 실험에서 결정하고, 계정별 전체 구간·이메일·편집 조작은 설정의 계정 탭에 모읍니다. 클릭 메뉴는 선택 구간만 요약합니다. bucket/slot과 기간을 묶어 계정별 요약 구간을 저장하며 소실 시 —를 표시합니다.
+안정적인 NSStatusItem 하나를 재사용하며, 모든 계정의 아이콘·짧은 이름·선택 구간 퍼센트를 나란히 표시합니다.
+계정 추가·제거와 전체/선택 모드 변경은 그 항목의 내용을 갱신하고, 클릭하면 공통 상세 팝오버를 엽니다.
+시스템의 메뉴바 자동 숨김을 임의로 바꾸지 않으며, 전체 화면의 무조건 상시 표시를 약속하지 않습니다.
+
+## 오버레이 — 후속 선택 기능
 
 비활성 NSPanel, floating level, Spaces/full-screen collection behavior, hidesOnDeactivate=false를 검증 후보로 둡니다.
 macOS의 canJoinAllApplications도 비교하며 서로 배타적인 collection behavior를 동시에 지정하지 않습니다.
@@ -75,9 +81,19 @@ UsageBuddy 소유 계정은 독립된 Codex 프로필에서 공식 CLI가 로그
 
 | 결정 | 상태 | 이유 |
 | --- | --- | --- |
+| 메뉴바 상주형 우선, 독립 HUD 후순위 | 사용자 확정 | 상단 메뉴 막대를 1차 제품으로 요청 |
 | Codex 전용으로 시작 | 사용자 확정 | 실제 사용 범위에 집중 |
 | CodexBar 없이 직접 구현 | 사용자 확정 | 외부 구현 의존성 최소화 |
 | 서버·Docker 없음 | 요구사항 확정 | 로컬 HUD에 불필요 |
-| 공식 Codex app-server stdio | 우선 검증 후보 | 구조화된 한도 조회 인터페이스 존재 |
+| 공식 Codex app-server stdio | 기존 프로필 조회에 채택 | 단일·서로 다른 2계정 실조회 확인 |
 | 독립 프로필 + native 인증 관리 | 검증 후보 | 계정 격리와 갱신 소유권 |
 | 최소 OS·배포·성능 목표 | 미결 | 실행 검증과 실측 필요 |
+
+## 알림과 로컬 저장
+
+UserDefaults에 표시 설정·별명·불투명 계정 ID·프로필 경로 참조와 알림 옵션을 저장합니다. 토큰·원시 응답을 저장하지 않습니다.
+알림은 검증된 정상 snapshot 이벤트만 입력으로 받습니다. 부족/초기화 판정은 표시 기준과 독립하며 초기화 예정 시각만으로 사용률을 수정하지 않습니다.
+초기화 비교 기준과 전송 실패 후보는 메모리에 두고, 계정/구간 해시 키와 주기·전송 시각만 중복 방지 기록으로 보관합니다.
+새 주기·잔여량 회복을 확인하지 못한 경우 알림을 생략합니다. 실제 OS 배너 표시 여부는 수락된 알림 요청과 구분합니다.
+
+연결 진단은 현재 runtime을 읽으며 창을 여는 것으로 별도 조회를 시작하지 않습니다. 시각과 오류 분류는 현재 실행 중 메모리에만 유지합니다.

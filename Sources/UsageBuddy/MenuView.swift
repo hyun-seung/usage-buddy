@@ -1,0 +1,521 @@
+import SwiftUI
+
+// Use the property-wrapper type explicitly: this CLT SDK also exports a State macro.
+private typealias ViewState<Value> = SwiftUI.State<Value>
+
+struct MenuView: View {
+    @ObservedObject var store: UsageStore
+    let settings: () -> Void
+    let about: () -> Void
+    let quit: () -> Void
+    let manageAccounts: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "chart.bar.xaxis").foregroundStyle(.secondary)
+                Text("UsageBuddy").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button {
+                    store.setMode(store.preferences.mode == .remaining ? .used : .remaining)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(store.preferences.mode.title)
+                        Image(systemName: "arrow.left.arrow.right").font(.system(size: 9, weight: .medium))
+                    }.font(.system(size: 11)).padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(.quaternary, in: Capsule())
+                }.buttonStyle(.plain).help("잔여 기준과 사용량 기준 전환")
+                    .accessibilityIdentifier("display-mode")
+            }.padding(16)
+            Divider().padding(.horizontal, 16)
+            if store.accounts.isEmpty {
+                VStack(spacing: 7) {
+                    Text(store.isRefreshing ? "계정 확인 중…" : "계정 연결을 확인해주세요")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    if !store.isDemo { Button("계정 관리", action: manageAccounts).controlSize(.small) }
+                }.frame(maxWidth: .infinity).padding(.vertical, 20)
+            } else if store.accounts.count > 3 {
+                ScrollView { accountRows }.frame(height: 230)
+            } else { accountRows }
+            Divider().padding(.horizontal, 14)
+            HStack(spacing: 12) {
+                Text(store.isDemo ? "예시" : store.isRefreshing ? "갱신 중…" : connectionNeedsAttention ? "연결 확인 필요" : "60초 자동 갱신")
+                    .font(.system(size: 10)).foregroundStyle(connectionNeedsAttention ? Color.orange : .secondary)
+                    .help(store.statusMessage + (store.lastUpdated.map { " · 마지막 정상 조회 " + $0.formatted(date: .omitted, time: .standard) } ?? ""))
+                Spacer(minLength: 4)
+                Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                    .disabled(!store.canRefresh).help(store.isDemo ? "샘플 다시 읽기" : "사용량 새로고침")
+                    .accessibilityLabel("새로고침")
+                Button("설정", action: settings)
+                Menu {
+                    if !store.isDemo { Button("계정 추가·관리", action: manageAccounts) }
+                    Button("UsageBuddy 정보", action: about)
+                    Divider()
+                    Button("UsageBuddy 종료", action: quit)
+                } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("더 보기").accessibilityLabel("더 보기")
+            }.buttonStyle(.plain).font(.system(size: 12)).padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .frame(width: 340)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var connectionNeedsAttention: Bool {
+        !store.isDemo && store.connectionDiagnostics().contains { item in
+            item.phase == .failed || item.phase == .duplicate || item.phase == .stale
+        }
+    }
+
+    private var accountRows: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(store.orderedAccounts.enumerated()), id: \.element.id) { index, account in
+                if index > 0 { Divider().padding(.horizontal, 16) }
+                CompactAccountView(store: store, account: account)
+            }
+        }
+    }
+}
+
+private struct CompactAccountView: View {
+    @ObservedObject var store: UsageStore
+    let account: UsageAccount
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let limit = store.menuBarLimit(for: account)
+            let percent = store.preferences.mode.percent(used: limit?.usedPercent)
+            let warning = store.accountWarning(for: account, now: context.date)
+            let color = store.color(for: account.id).swiftUIColor
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: store.icon(for: account)).foregroundStyle(color).frame(width: 18)
+                    Text(store.name(for: account)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        .help(account.email ?? store.name(for: account))
+                    Spacer(minLength: 8)
+                    if let warning {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
+                            .foregroundStyle(.orange).help(warning).accessibilityLabel(warning)
+                    }
+                    Text(percent.map { "\(Int($0.rounded()))%" } ?? "—").monospacedDigit().fontWeight(.semibold)
+                        .accessibilityLabel("\(store.preferences.mode.shortTitle) \(percent.map { "\(Int($0.rounded()))퍼센트" } ?? "미제공")")
+                }.font(.system(size: 12))
+                HStack {
+                    Text(limit?.label ?? (account.limits.isEmpty ? "제공된 한도 없음" : "선택한 구간 미제공"))
+                    Spacer(minLength: 6)
+                    Text(warning ?? limit.map { LimitView.resetText(for: $0, now: context.date) } ?? "설정에서 구간 확인")
+                        .lineLimit(1).truncationMode(.tail)
+                }.font(.system(size: 10)).foregroundStyle(.secondary)
+                GeometryReader { geometry in
+                    Capsule().fill(Color.primary.opacity(0.07))
+                    if let percent {
+                        Capsule().fill(color.opacity(0.8)).frame(width: geometry.size.width * percent / 100)
+                    }
+                }.frame(height: 3).accessibilityHidden(true)
+            }.padding(.horizontal, 16).frame(height: 76)
+        }
+    }
+}
+
+struct AccountView: View {
+    @ObservedObject var store: UsageStore
+    let account: UsageAccount
+    var showEmailAlways = false
+    @ViewState<Bool> private var editing = false
+    private var choosingIcon: Bool { store.appearanceAccountID == account.id }
+    @ViewState<String> private var draft = ""
+    @FocusState private var nameFocused: Bool
+
+    private var isSelected: Bool { store.preferences.selectedAccountID == account.id }
+    private var validName: Bool {
+        let clean = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !clean.isEmpty && clean.count <= 24
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 8) {
+                Button {
+                    store.toggleAppearance(for: account.id)
+                    editing = false
+                } label: {
+                    Image(systemName: store.icon(for: account)).font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(store.color(for: account.id).swiftUIColor).frame(width: 25, height: 25)
+                        .background(store.color(for: account.id).swiftUIColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                }.buttonStyle(.plain).help("계정 아이콘·색상 변경")
+                    .accessibilityLabel("\(store.name(for: account)) 아이콘 변경")
+                Text(store.name(for: account)).font(.system(size: 12, weight: .semibold))
+                    .lineLimit(showEmailAlways ? 2 : 1).truncationMode(.middle).help(store.name(for: account))
+                Button {
+                    store.closeAppearance()
+                    draft = store.name(for: account)
+                    editing.toggle()
+                    nameFocused = editing
+                } label: { Image(systemName: "pencil").font(.system(size: 10)).foregroundStyle(.secondary) }
+                    .buttonStyle(.plain).help("계정 표시 이름 변경")
+                    .accessibilityLabel("\(store.name(for: account)) 이름 변경")
+                Spacer(minLength: 4)
+                if store.preferences.menuBarMode == .all {
+                    Label(store.isMenuBarVisible(account.id) ? "메뉴바 표시" : "메뉴바 숨김", systemImage: store.isMenuBarVisible(account.id) ? "checkmark" : "eye.slash")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                } else {
+                Button { store.setMenuBarVisible(true, for: account.id); store.select(account.id) } label: {
+                    HStack(spacing: 3) {
+                        Text(isSelected ? "표시 중" : "메뉴바에 표시")
+                        if isSelected { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)) }
+                    }.font(.system(size: 10)).foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 4)
+                        .background(isSelected ? Color.accentColor.opacity(0.08) : .clear, in: Capsule())
+                }.buttonStyle(.plain).help("이 계정의 선택한 구간을 메뉴바 요약에 표시")
+                    .accessibilityLabel("\(store.name(for: account)) 메뉴바 요약 선택")
+                }
+            }
+            if showEmailAlways {
+                HStack(spacing: 8) {
+                    Toggle("메뉴바 표시", isOn: Binding(get: { store.isMenuBarVisible(account.id) }, set: { store.setMenuBarVisible($0, for: account.id) }))
+                        .toggleStyle(.switch).controlSize(.mini).font(.system(size: 11))
+                        .accessibilityLabel("\(store.name(for: account)) 메뉴바 표시")
+                        .help("끄더라도 상세 화면과 사용량 갱신은 유지됩니다")
+                    Spacer()
+                    Button { store.moveAccount(account.id, by: -1) } label: { Image(systemName: "chevron.up") }
+                        .disabled(!store.canMoveAccount(account.id, by: -1)).help("계정 순서 위로")
+                        .accessibilityLabel("\(store.name(for: account)) 위로 이동")
+                    Button { store.moveAccount(account.id, by: 1) } label: { Image(systemName: "chevron.down") }
+                        .disabled(!store.canMoveAccount(account.id, by: 1)).help("계정 순서 아래로")
+                        .accessibilityLabel("\(store.name(for: account)) 아래로 이동")
+                }.controlSize(.small)
+            }
+            if let email = account.email, store.name(for: account) != email {
+                Text(email).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .lineLimit(showEmailAlways ? 2 : 1).truncationMode(.middle).textSelection(.enabled).help(email)
+            }
+            if !store.isDemo {
+                Text(account.planTitle).font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary).padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(.quaternary, in: Capsule())
+                    .accessibilityLabel("ChatGPT 구독 플랜: \(account.planTitle)")
+            }
+            if let status = store.accountStatus(account.id) {
+                HStack {
+                    Text(status)
+                    Spacer()
+                    if let updated = store.accountUpdatedAt(account.id) {
+                        Text(updated.formatted(date: .omitted, time: .shortened)).monospacedDigit()
+                    }
+                }.font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            if choosingIcon {
+                IconPicker(selected: store.icon(for: account), selectedColor: store.color(for: account.id), choose: { icon in
+                    store.setIcon(icon, for: account.id)
+                }, chooseColor: { color in
+                    if let color { store.setColor(color, for: account.id) }
+                    else { store.resetColor(for: account.id) }
+                }, close: { store.closeAppearance() })
+            }
+            if editing {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("표시 이름 · 최대 24자").font(.system(size: 10)).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        TextField("계정 표시 이름", text: $draft).textFieldStyle(.roundedBorder)
+                            .focused($nameFocused).onSubmit { saveName() }
+                            .onExitCommand { editing = false }
+                        Button("취소") { editing = false }.controlSize(.small)
+                        Button("저장") { saveName() }.controlSize(.small).disabled(!validName)
+                    }
+                }.padding(9).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 7))
+            }
+            if !account.limits.isEmpty {
+                HStack {
+                    Text("메뉴바 구간").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        store.selectLimit(nil, for: account.id)
+                    } label: {
+                        Text(store.preferences.limitSelections[account.id] == nil ? "자동 ✓" : "자동")
+                    }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
+                        .help("실제 제공된 구간 중 5시간, 7일 순으로 자동 선택")
+                }
+            }
+            if store.preferences.limitSelections[account.id] != nil && store.menuBarLimit(for: account) == nil {
+                Text("선택한 구간이 현재 없습니다. 다른 구간 또는 자동을 선택하세요.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+            ForEach(account.limits) { limit in
+                HStack(alignment: .top, spacing: 9) {
+                    Button {
+                        store.selectLimit(limit.id, for: account.id)
+                    } label: {
+                        Image(systemName: store.menuBarLimit(for: account)?.id == limit.id ? "largecircle.fill.circle" : "circle")
+                            .foregroundStyle(store.menuBarLimit(for: account)?.id == limit.id ? store.color(for: account.id).swiftUIColor : .secondary)
+                    }.buttonStyle(.plain).padding(.top, 1)
+                        .help("메뉴바에 \(limit.selectionTitle) 표시")
+                        .accessibilityLabel("\(limit.selectionTitle) 메뉴바 표시\(store.menuBarLimit(for: account)?.id == limit.id ? ", 선택됨" : "")")
+                    LimitView(limit: limit, mode: store.preferences.mode, accountColor: store.color(for: account.id))
+                }
+            }
+            if account.limits.isEmpty {
+                Text("이 계정에서 제공된 사용 한도 구간이 없습니다. 무제한을 의미하지는 않습니다.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(.horizontal, 16).padding(.vertical, 14)
+    }
+    private func saveName() {
+        if store.rename(account.id, to: draft) { editing = false }
+    }
+}
+
+struct IconPicker: View {
+    let selected: String
+    let selectedColor: AccountColor
+    let choose: (AccountIcon) -> Void
+    let chooseColor: (AccountColor?) -> Void
+    let close: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("아이콘 · 색상").font(.system(size: 11, weight: .medium))
+                Spacer()
+                Button("완료", action: close).font(.system(size: 10)).buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(AccountIcon.allCases, id: \.self) { icon in
+                    Button { choose(icon) } label: {
+                        Image(systemName: icon.rawValue).font(.system(size: 15))
+                            .foregroundStyle(selected == icon.rawValue ? selectedColor.swiftUIColor : .secondary)
+                            .frame(maxWidth: .infinity).frame(height: 32)
+                            .background(selected == icon.rawValue ? selectedColor.swiftUIColor.opacity(0.12) : Color.primary.opacity(0.035),
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
+                                selected == icon.rawValue ? selectedColor.swiftUIColor.opacity(0.6) : .clear))
+                    }.buttonStyle(.plain).help(icon.title)
+                        .accessibilityLabel("\(icon.title) 아이콘\(selected == icon.rawValue ? ", 선택됨" : "")")
+                }
+            }
+            Divider().padding(.vertical, 2)
+            HStack {
+                Text("색상 · \(selectedColor.title)").font(.system(size: 10)).foregroundStyle(.secondary)
+                Spacer()
+                Button("자동 배정") { chooseColor(nil) }.font(.system(size: 10)).buttonStyle(.plain)
+            }
+            HStack(spacing: 8) {
+                ForEach(AccountColor.allCases, id: \.self) { color in
+                    Button { chooseColor(color) } label: {
+                        Circle().fill(color.swiftUIColor).frame(width: 23, height: 23)
+                            .overlay {
+                                if color == selectedColor {
+                                    Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                                }
+                            }
+                            .padding(3)
+                            .overlay(Circle().strokeBorder(color == selectedColor ? Color.primary.opacity(0.6) : .clear, lineWidth: 1.5))
+                    }.buttonStyle(.plain).help(color.title)
+                        .accessibilityLabel("\(color.title) 색상\(color == selectedColor ? ", 선택됨" : "")")
+                }
+            }
+        }.padding(10).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            .onExitCommand(perform: close)
+    }
+}
+
+private struct LimitView: View {
+    let limit: UsageLimit
+    let mode: DisplayMode
+    let accountColor: AccountColor
+    private var percent: Double? { mode.percent(used: limit.usedPercent) }
+    var body: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 10) {
+                Text(limit.selectionTitle).foregroundStyle(.secondary).frame(minWidth: 33, maxWidth: 100, alignment: .leading).lineLimit(2)
+                GeometryReader { geometry in
+                    Capsule().fill(Color.primary.opacity(0.07))
+                    if let percent {
+                        Capsule().fill(accountColor.swiftUIColor.opacity(0.82))
+                            .frame(width: geometry.size.width * percent / 100)
+                    }
+                }.frame(height: 4).accessibilityHidden(true)
+                Text(percent.map { "\(Int($0.rounded()))%" } ?? "—")
+                    .monospacedDigit().frame(width: 33, alignment: .trailing)
+            }.font(.system(size: 11))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(limit.label), \(mode.shortTitle) \(percent.map { "\(Int($0.rounded()))퍼센트" } ?? "미제공")")
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                Text(Self.resetText(for: limit, now: context.date)).font(.system(size: 10)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+    }
+    static func resetText(for limit: UsageLimit, now: Date) -> String {
+        guard let reset = limit.resetsAt else { return "초기화 시간 미제공" }
+        let seconds = reset.timeIntervalSince(now)
+        guard seconds > 0 else { return "초기화 예정 시각 지남 · 재조회 필요" }
+        let minutes = max(1, Int(ceil(seconds / 60)))
+        if minutes >= 1440 { return "초기화까지 \(minutes / 1440)일 \((minutes % 1440) / 60)시간" }
+        if minutes >= 60 { return "초기화까지 \(minutes / 60)시간 \(minutes % 60)분" }
+        return "초기화까지 \(minutes)분"
+    }
+}
+
+enum SettingsSection: String {
+    case general, accounts, display
+}
+
+struct SettingsView: View {
+    @ObservedObject var store: UsageStore
+    @ObservedObject var loginLaunch: LoginLaunchController
+    @ObservedObject var usageNotifications: UsageNotificationController
+    let manageAccounts: () -> Void
+    let diagnoseConnections: () -> Void
+    @ViewState<SettingsSection> private var selection: SettingsSection
+
+    init(store: UsageStore, loginLaunch: LoginLaunchController, usageNotifications: UsageNotificationController, manageAccounts: @escaping () -> Void, diagnoseConnections: @escaping () -> Void,
+         initialSection: SettingsSection = .general) {
+        self.store = store
+        self.loginLaunch = loginLaunch
+        self.usageNotifications = usageNotifications
+        self.diagnoseConnections = diagnoseConnections
+        self.manageAccounts = manageAccounts
+        _selection = ViewState(wrappedValue: initialSection)
+    }
+
+    var body: some View {
+        TabView(selection: $selection) {
+            generalSettings
+                .tabItem { Label("일반", systemImage: "gearshape") }.tag(SettingsSection.general)
+            accountSettings
+                .tabItem { Label("계정", systemImage: "person.2") }.tag(SettingsSection.accounts)
+            displaySettings
+                .tabItem { Label("메뉴바 표시", systemImage: "menubar.rectangle") }.tag(SettingsSection.display)
+        }
+        .padding(20)
+        .frame(width: 520, height: 580)
+        .onAppear { loginLaunch.refresh() }
+        .task { await usageNotifications.refresh() }
+    }
+
+    private var generalSettings: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                heading("일반", detail: "앱 실행·알림·사용량 갱신을 관리합니다.")
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("로그인 시 자동 실행", isOn: Binding(get: { loginLaunch.isEnabled }, set: loginLaunch.setEnabled))
+                            .toggleStyle(.switch).disabled(!loginLaunch.canChange)
+                            .accessibilityIdentifier("launch-at-login")
+                        Text(loginLaunch.errorMessage ?? loginLaunch.message)
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        if loginLaunch.canOpenSettings {
+                            Button("시스템 로그인 항목 열기") { loginLaunch.openSettings() }.controlSize(.small)
+                        }
+                    }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("잔여 한도 부족 알림", isOn: Binding(get: { usageNotifications.enabled }, set: { value in
+                            Task { await usageNotifications.setEnabled(value) }
+                        })).toggleStyle(.switch).disabled(!usageNotifications.canChange || usageNotifications.busy)
+                        HStack {
+                            Picker("알림 시점", selection: Binding(get: { usageNotifications.threshold }, set: usageNotifications.setThreshold)) {
+                                ForEach(UsageNotificationController.thresholds, id: \.self) { Text("잔여 \($0)% 이하").tag($0) }
+                            }.frame(maxWidth: 270).disabled(!usageNotifications.enabled)
+                            Spacer()
+                            Button("테스트 알림") { Task { await usageNotifications.test() } }
+                                .disabled(!usageNotifications.canTest).controlSize(.small)
+                        }
+                        Divider()
+                        Toggle("한도 초기화 알림", isOn: Binding(get: { usageNotifications.resetEnabled }, set: { value in
+                            Task { await usageNotifications.setResetEnabled(value) }
+                        })).toggleStyle(.switch).disabled(!usageNotifications.canChange || usageNotifications.busy)
+                        Text("정상 조회에서 새 주기와 잔여량 회복이 함께 확인되면 알립니다. 첫 조회와 초기화 시각이 없는 구간은 제외합니다.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(usageNotifications.message).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("계정·구간별로 중복을 방지하며 이메일은 표시하지 않습니다. 부족 알림은 초기화 시각이 없어도 한도 회복 후 다시 알립니다.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("사용량 자동 갱신", systemImage: "arrow.clockwise").font(.headline)
+                        Text("계정별로 60초마다 갱신합니다. Mac이 잠들면 쉬고, 깨어나면 다시 확인합니다.")
+                        Text("조회에 실패해도 마지막 정상값을 유지합니다.")
+                    }.font(.callout).foregroundStyle(.secondary)
+                        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if store.isDemo {
+                    Text("미리보기 · 샘플 계정과 임시 설정을 사용합니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }.padding(20)
+        }
+    }
+
+    private var accountSettings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                heading("계정", detail: "이름·아이콘·색상과 표시 순서를 설정합니다.")
+                Spacer(minLength: 8)
+                if !store.isDemo { Button("계정 추가·관리", action: manageAccounts).controlSize(.small) }
+            }
+            HStack {
+                Text("계정별 메뉴바 표시와 한도 구간을 선택하세요.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(action: diagnoseConnections) { Label("연결 상태 진단", systemImage: "stethoscope") }
+                    .controlSize(.small)
+            }
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(store.orderedAccounts) { account in
+                        AccountView(store: store, account: account, showEmailAlways: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    if store.accounts.isEmpty {
+                        Text("연결된 계정이 없습니다. 계정 추가·관리에서 연결할 계정을 선택하세요.")
+                            .font(.callout).foregroundStyle(.secondary).padding(.vertical, 24)
+                    }
+                }.padding(1)
+            }
+            Text("이메일은 계정을 구분하기 위해 표시합니다. 로그인·로그아웃은 기존 Codex CLI에서 관리합니다.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.padding(20)
+    }
+
+    private var displaySettings: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            heading("메뉴바 표시", detail: "메뉴바에 보이는 정보와 퍼센트 기준을 설정합니다.")
+            VStack(alignment: .leading, spacing: 10) {
+                Text("표시할 계정").font(.headline)
+                Picker("표시할 계정", selection: Binding(get: { store.preferences.menuBarMode }, set: store.setMenuBarMode)) {
+                    ForEach(MenuBarMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden()
+                Text("계정별 표시 여부와 순서는 계정 탭에서 변경합니다. 모두 숨겨도 앱 아이콘에서 설정을 열 수 있습니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("계정 이름 표시", isOn: Binding(get: { store.preferences.showMenuBarNames }, set: store.setShowMenuBarNames))
+                    .toggleStyle(.switch)
+                Text("끄면 아이콘과 퍼센트만 표시합니다. 계정 탭의 이름과 이메일은 유지됩니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 10) {
+                Text("퍼센트 기준").font(.headline)
+                Picker("퍼센트 기준", selection: Binding(get: { store.preferences.mode }, set: store.setMode)) {
+                    ForEach(DisplayMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden()
+                Text("메뉴바와 상세 화면에 함께 적용합니다. 계정별 한도 구간은 계정 탭에서 선택합니다.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }.padding(20)
+    }
+
+    private func heading(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.title3.bold())
+            Text(detail).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}

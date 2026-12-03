@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p .build/module-cache
+xcrun swiftc -swift-version 6 -warnings-as-errors -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Tests/main.swift -o .build/model-tests
+.build/model-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Tests/ProtocolMain.swift -o .build/protocol-tests
+.build/protocol-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/LoginLaunch.swift Tests/LoginLaunchMain.swift -o .build/login-launch-tests
+.build/login-launch-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/UsageNotifications.swift Tests/UsageNotificationsMain.swift -o .build/notification-tests
+.build/notification-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Tests/ConnectionDiagnosticsMain.swift -o .build/diagnostic-tests
+.build/diagnostic-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/UsageNotifications.swift Tests/ResetNotificationsMain.swift -o .build/reset-notification-tests
+.build/reset-notification-tests

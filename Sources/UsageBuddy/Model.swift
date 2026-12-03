@@ -1,0 +1,735 @@
+import Foundation
+import Combine
+
+enum DisplayMode: String, Codable, CaseIterable {
+    case remaining, used
+    var title: String { self == .remaining ? "잔여 기준" : "사용량 기준" }
+    var shortTitle: String { self == .remaining ? "잔여" : "사용" }
+    func percent(used: Double?) -> Double? {
+        guard let used, used.isFinite, (0...100).contains(used) else { return nil }
+        return self == .remaining ? 100 - used : used
+    }
+}
+
+enum MenuBarMode: String, Codable, CaseIterable {
+    case all, selected
+    var title: String { self == .all ? "계정별 표시 설정" : "선택한 계정만" }
+}
+
+struct MenuBarSummary: Identifiable {
+    let id: String
+    let name: String
+    let symbol: String
+    let percent: Double?
+    let color: AccountColor
+    let limitLabel: String
+    let warning: String?
+    var valueText: String { percent.map { "\(Int($0.rounded()))%" } ?? "—" }
+}
+
+struct UsageLimit: Identifiable, Sendable {
+    let id: String
+    let label: String
+    let usedPercent: Double?
+    let resetsAt: Date?
+    var windowDurationMins: Int? = nil
+    var selectionTitle: String {
+        switch windowDurationMins {
+        case 300: "\(label) · 단기"
+        case 10080: "\(label) · 주간"
+        default: label
+        }
+    }
+}
+
+struct LimitSelection: Codable, Equatable {
+    let id: String
+    let windowDurationMins: Int?
+    func matches(_ limit: UsageLimit) -> Bool { id == limit.id && windowDurationMins == limit.windowDurationMins }
+}
+
+enum SnapshotHealth {
+    static func warning(failed: Bool, updatedAt: Date?, resetsAt: Date?, now: Date) -> String? {
+        if failed { return "조회 실패 · 마지막 정상값" }
+        guard let updatedAt else { return "아직 조회된 값이 없습니다" }
+        if now.timeIntervalSince(updatedAt) >= 180 { return "3분 이상 갱신되지 않은 값" }
+        if let resetsAt, now >= resetsAt { return "초기화 예정 시각 지남 · 재조회 필요" }
+        return nil
+    }
+}
+
+struct UsageAccount: Identifiable, Sendable {
+    let id: String
+    let defaultName: String
+    let symbol: String
+    let limits: [UsageLimit]
+    var email: String? = nil
+    var planType: String? = nil
+    var planTitle: String { SubscriptionPlan.title(planType) }
+}
+
+enum SubscriptionPlan {
+    static func known(_ raw: String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !value.isEmpty, value != "unknown" else { return nil }
+        return value
+    }
+    static func title(_ raw: String?) -> String {
+        guard let raw = known(raw) else { return "플랜 미확인" }
+        switch raw {
+        case "free": return "Free"
+        case "go": return "Go"
+        case "plus": return "Plus"
+        case "pro": return "Pro"
+        case "prolite": return "Pro Lite"
+        case "promax": return "Pro Max"
+        case "team": return "Team"
+        case "business": return "Business"
+        case "enterprise": return "Enterprise"
+        case "edu": return "Edu"
+        default: return "기타 플랜"
+        }
+    }
+}
+
+enum AccountIcon: String, CaseIterable {
+    case person, briefcase, laptopcomputer, house, star, bolt, leaf, heart
+    var title: String {
+        switch self {
+        case .person: "사람"
+        case .briefcase: "업무"
+        case .laptopcomputer: "컴퓨터"
+        case .house: "집"
+        case .star: "별"
+        case .bolt: "번개"
+        case .leaf: "나뭇잎"
+        case .heart: "하트"
+        }
+    }
+}
+
+enum AccountColor: String, CaseIterable {
+    case blue, purple, teal, green, orange, red, pink, graphite
+    var title: String {
+        switch self {
+        case .blue: "파랑"
+        case .purple: "보라"
+        case .teal: "청록"
+        case .green: "초록"
+        case .orange: "주황"
+        case .red: "빨강"
+        case .pink: "분홍"
+        case .graphite: "회색"
+        }
+    }
+}
+
+struct Preferences: Codable, Equatable {
+    var mode: DisplayMode = .remaining
+    var selectedAccountID = "demo-personal"
+    var aliases: [String: String] = [:]
+    var icons: [String: String] = [:]
+    var profiles: [CodexProfile] = []
+    var menuBarMode: MenuBarMode = .all
+    var showMenuBarNames = true
+    var iconColors: [String: String] = [:]
+    var limitSelections: [String: LimitSelection] = [:]
+    var accountOrder: [String] = []
+    var hiddenAccountIDs: Set<String> = []
+
+    private enum CodingKeys: String, CodingKey { case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors, limitSelections, accountOrder, hiddenAccountIDs }
+    init() {}
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try container.decode(DisplayMode.self, forKey: .mode)
+        selectedAccountID = try container.decode(String.self, forKey: .selectedAccountID)
+        aliases = try container.decode([String: String].self, forKey: .aliases)
+        // Keep preferences from versions before account icons were introduced.
+        icons = try container.decodeIfPresent([String: String].self, forKey: .icons) ?? [:]
+        profiles = try container.decodeIfPresent([CodexProfile].self, forKey: .profiles) ?? []
+        menuBarMode = try container.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode) ?? .all
+        showMenuBarNames = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarNames) ?? true
+        iconColors = try container.decodeIfPresent([String: String].self, forKey: .iconColors) ?? [:]
+        limitSelections = try container.decodeIfPresent([String: LimitSelection].self, forKey: .limitSelections) ?? [:]
+        accountOrder = try container.decodeIfPresent([String].self, forKey: .accountOrder) ?? []
+        hiddenAccountIDs = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAccountIDs) ?? []
+    }
+}
+
+enum ConnectionPhase {
+    case waiting, queued, refreshing, healthy, stale, failed, duplicate, paused
+    var title: String {
+        switch self {
+        case .waiting: "연결 대기"
+        case .queued: "조회 대기열"
+        case .refreshing: "조회 중"
+        case .healthy: "정상 연결"
+        case .stale: "최신 값 확인 필요"
+        case .failed: "조회 실패"
+        case .duplicate: "중복 연결"
+        case .paused: "갱신 일시 정지"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .healthy: "checkmark.circle.fill"
+        case .waiting, .queued: "clock"
+        case .refreshing: "arrow.triangle.2.circlepath"
+        case .paused: "pause.circle"
+        case .failed, .stale, .duplicate: "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+struct ConnectionDiagnostic: Identifiable {
+    let id: String
+    let name: String
+    let email: String?
+    let phase: ConnectionPhase
+    let reason: String?
+    let guidance: String
+    let lastAttemptAt: Date?
+    let lastSuccessAt: Date?
+    let nextAttemptAt: Date?
+    let failureCount: Int
+    let retainsSnapshot: Bool
+    let canRetry: Bool
+}
+
+extension CodexFailure {
+    var diagnosticGuidance: String {
+        switch self {
+        case .missingCLI: "Codex CLI 설치와 실행 가능 여부를 확인한 뒤 다시 확인해주세요."
+        case .authentication: "기존 Codex CLI에서 로그인 상태를 확인해주세요."
+        case .unsupportedAuth: "API 키 방식 대신 ChatGPT 구독으로 로그인한 Codex 프로필을 연결해주세요."
+        case .identityChanged: "프로필의 로그인 계정이 바뀌었습니다. 계정 관리에서 연결할 계정을 다시 확인해주세요."
+        case .invalidResponse: "응답 형식을 읽지 못했습니다. 반복되면 Codex CLI 버전과 동작을 확인해주세요."
+        case .timeout: "정해진 시간 안에 조회가 끝나지 않았습니다. 네트워크와 Codex CLI 동작을 확인해주세요."
+        case .unavailable: "현재 정보로 원인을 특정할 수 없습니다. 네트워크와 Codex CLI 동작을 확인해주세요."
+        case .cancelled: "조회가 취소됐습니다. 갱신이 재개된 뒤 다시 확인해주세요."
+        case .rateLimited: "조회 제한을 받았습니다. 다음 재시도 시점까지 기다려주세요."
+        }
+    }
+}
+
+@MainActor
+final class UsageStore: ObservableObject {
+    @Published private(set) var preferences: Preferences {
+        didSet { persist() }
+    }
+    @Published private(set) var isRefreshing = false
+    @Published private(set) var lastDemoRefresh: Date?
+    @Published private(set) var accounts: [UsageAccount]
+    @Published private(set) var statusMessage = "샘플 데이터 · 실제 계정 미연결"
+    @Published private(set) var lastUpdated: Date?
+    private let configuration: CodexConfiguration?
+    @Published private(set) var candidates: [ProfileCandidate] = []
+    @Published private(set) var accountMessage: String?
+    @Published private(set) var appearanceAccountID: String?
+    var onFreshSnapshot: ((UsageAccount, Date) -> Void)?
+    private var runtimes: [String: ProfileRuntime] = [:]
+    private var profileOrder: [String] = []
+    private var active: [String: Task<Void, Never>] = [:]
+    private var queue: [String] = []
+    private var suspended = false
+    private var started = false
+    private var demoGeneration = 0
+    var isDemo: Bool { configuration == nil }
+    var canRefresh: Bool {
+        if isDemo { return !isRefreshing && !suspended }
+        return !suspended && profileOrder.contains { id in
+            guard let runtime = runtimes[id] else { return false }
+            return active[id] == nil && !queue.contains(id) && (runtime.blockedUntil.map { Date() >= $0 } ?? true)
+        }
+    }
+    private let defaults: UserDefaults
+    private var refreshTask: Task<Void, Never>?
+    private static let preferencesKey = "preferences.v1"
+
+    init(defaults: UserDefaults, now: Date = Date(), configuration: CodexConfiguration? = nil) {
+        self.defaults = defaults
+        self.configuration = configuration
+        let demoAccounts = [
+            UsageAccount(id: "demo-personal", defaultName: "개인 계정", symbol: "person", limits: [
+                UsageLimit(id: "short", label: "5시간", usedPercent: 32, resetsAt: now.addingTimeInterval(8280), windowDurationMins: 300),
+                UsageLimit(id: "weekly", label: "7일", usedPercent: 58, resetsAt: now.addingTimeInterval(190800), windowDurationMins: 10080)
+            ]),
+            UsageAccount(id: "demo-work", defaultName: "업무 계정", symbol: "briefcase", limits: [
+                UsageLimit(id: "short", label: "5시간", usedPercent: 76, resetsAt: now.addingTimeInterval(2880), windowDurationMins: 300),
+                UsageLimit(id: "weekly", label: "7일", usedPercent: 44, resetsAt: now.addingTimeInterval(321600), windowDurationMins: 10080)
+            ])
+        ]
+        let initialAccounts = configuration == nil ? demoAccounts : []
+        accounts = initialAccounts
+        if configuration != nil { statusMessage = "Codex CLI · 연결 대기" }
+        let stored = defaults.data(forKey: Self.preferencesKey)
+        var restored = stored.flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences()
+        if !initialAccounts.isEmpty && !initialAccounts.contains(where: { $0.id == restored.selectedAccountID }) {
+            restored.selectedAccountID = initialAccounts[0].id
+        }
+        let validIDs = Set(demoAccounts.map(\.id))
+        let isValidID: (String) -> Bool = { validIDs.contains($0) || $0.hasPrefix("codex:") }
+        var orderedIDs = Set<String>()
+        restored.accountOrder = restored.accountOrder.filter { isValidID($0) && orderedIDs.insert($0).inserted }
+        restored.hiddenAccountIDs = restored.hiddenAccountIDs.filter(isValidID)
+        restored.icons = restored.icons.filter { isValidID($0.key) && AccountIcon(rawValue: $0.value) != nil }
+        restored.iconColors = restored.iconColors.filter { isValidID($0.key) && AccountColor(rawValue: $0.value) != nil }
+        restored.limitSelections = restored.limitSelections.filter {
+            isValidID($0.key) && !$0.value.id.isEmpty && ($0.value.windowDurationMins.map { $0 > 0 } ?? true)
+        }
+        restored.aliases = restored.aliases.reduce(into: [:]) { result, entry in
+            let clean = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isValidID(entry.key), !clean.isEmpty {
+                result[entry.key] = String(clean.prefix(24))
+            }
+        }
+        var paths = Set<String>()
+        var identities = Set<String>()
+        var profileIDs = Set<String>()
+        restored.profiles = restored.profiles.filter { profile in
+            !profile.id.isEmpty && profile.id != "default" && profile.homePath.hasPrefix("/") && profile.expectedAccountID.hasPrefix("codex:")
+                && profileIDs.insert(profile.id).inserted
+                && paths.insert(profile.homePath).inserted && identities.insert(profile.expectedAccountID).inserted
+        }
+        preferences = restored
+        if let configuration {
+            let primary = ProfileRuntime(id: "default", configuration: configuration, expectedID: nil)
+            runtimes[primary.id] = primary
+            profileOrder = [primary.id]
+            for profile in restored.profiles {
+                guard profile.id != "default", runtimes[profile.id] == nil else { continue }
+                runtimes[profile.id] = ProfileRuntime(id: profile.id, configuration: profile.configuration(using: configuration), expectedID: profile.expectedAccountID)
+                profileOrder.append(profile.id)
+            }
+        }
+    }
+
+    var selectedAccount: UsageAccount {
+        accounts.first(where: { $0.id == preferences.selectedAccountID }) ?? accounts.first
+            ?? UsageAccount(id: "codex-unconnected", defaultName: "Codex 계정", symbol: "person", limits: [])
+    }
+    var summaryPercent: Double? { preferences.mode.percent(used: menuBarLimit(for: selectedAccount)?.usedPercent) }
+    var summaryText: String { summaryPercent.map { "\(Int($0.rounded()))%" } ?? "—" }
+    private var displayAccounts: [UsageAccount] {
+        var visible = accounts
+        if !isDemo {
+            var seen = Set<String>()
+            visible = profileOrder.enumerated().compactMap { index, profileID in
+                guard let runtime = runtimes[profileID] else { return nil }
+                let account = runtime.account ?? UsageAccount(id: runtime.expectedID ?? "pending:\(profileID)",
+                    defaultName: "계정 \(index + 1)", symbol: "person", limits: [])
+                return seen.insert(account.id).inserted ? account : nil
+            }
+        }
+        let ranks = Dictionary(uniqueKeysWithValues: preferences.accountOrder.enumerated().map { ($0.element, $0.offset) })
+        return visible.enumerated().sorted {
+            let lhs = ranks[$0.element.id] ?? Int.max
+            let rhs = ranks[$1.element.id] ?? Int.max
+            return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
+        }.map(\.element)
+    }
+    var orderedAccounts: [UsageAccount] {
+        let ranks = Dictionary(uniqueKeysWithValues: displayAccounts.enumerated().map { ($0.element.id, $0.offset) })
+        return accounts.sorted { (ranks[$0.id] ?? Int.max) < (ranks[$1.id] ?? Int.max) }
+    }
+    func isMenuBarVisible(_ id: String) -> Bool { !preferences.hiddenAccountIDs.contains(id) }
+    func setMenuBarVisible(_ visible: Bool, for id: String) {
+        guard accounts.contains(where: { $0.id == id }) else { return }
+        if visible { preferences.hiddenAccountIDs.remove(id) }
+        else { preferences.hiddenAccountIDs.insert(id) }
+    }
+    func canMoveAccount(_ id: String, by offset: Int) -> Bool {
+        guard offset == -1 || offset == 1,
+              let index = orderedAccounts.firstIndex(where: { $0.id == id }) else { return false }
+        return orderedAccounts.indices.contains(index + offset)
+    }
+    func moveAccount(_ id: String, by offset: Int) {
+        guard canMoveAccount(id, by: offset), let index = orderedAccounts.firstIndex(where: { $0.id == id }) else { return }
+        // Keep automatic colors tied to the account when changing display order.
+        let colors = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, color(for: $0.id).rawValue) })
+        var ids = orderedAccounts.map(\.id)
+        ids.swapAt(index, index + offset)
+        let dormant = preferences.accountOrder.filter { !ids.contains($0) }
+        var updated = preferences
+        updated.accountOrder = ids + dormant
+        for (id, color) in colors where updated.iconColors[id] == nil { updated.iconColors[id] = color }
+        preferences = updated
+    }
+    var menuBarSummaries: [MenuBarSummary] { menuBarSummaries(now: Date()) }
+    func menuBarSummaries(now: Date) -> [MenuBarSummary] {
+        var visible = displayAccounts.filter { isMenuBarVisible($0.id) }
+        if preferences.menuBarMode == .selected {
+            visible = visible.first(where: { $0.id == preferences.selectedAccountID }).map { [$0] } ?? []
+        }
+        let labels = visible.map { account -> String in
+            let full = name(for: account)
+            let label = preferences.aliases[account.id] == nil && account.email != nil
+                ? String(full.split(separator: "@", maxSplits: 1).first ?? Substring(full)) : full
+            let clean = label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if clean.isEmpty { return "계정" }
+            let maximum = visible.count > 1 ? 4 : 8
+            return clean.count > maximum ? String(clean.prefix(maximum - 1)) + "…" : clean
+        }
+        return visible.enumerated().map { index, account in
+            let label = labels[index]
+            let unique = labels.filter { $0 == label }.count > 1 ? "\(label) \(index + 1)" : label
+            let limit = menuBarLimit(for: account)
+            let runtime = profileOrder.compactMap { runtimes[$0] }.first { $0.account?.id == account.id || $0.expectedID == account.id || "pending:\($0.id)" == account.id }
+            var warning: String?
+            if !isDemo {
+                warning = SnapshotHealth.warning(failed: (runtime?.failures ?? 0) > 0,
+                    updatedAt: runtime?.updatedAt, resetsAt: limit?.resetsAt, now: now)
+            }
+            if limit == nil {
+                warning = preferences.limitSelections[account.id] == nil ? "제공된 한도 구간 없음" : "선택한 구간이 현재 제공되지 않습니다"
+            } else if preferences.mode.percent(used: limit?.usedPercent) == nil {
+                warning = "선택한 구간의 사용률 미제공"
+            }
+            return MenuBarSummary(id: account.id, name: unique, symbol: icon(for: account),
+                                  percent: preferences.mode.percent(used: limit?.usedPercent), color: color(for: account.id),
+                                  limitLabel: limit?.selectionTitle ?? "구간 미제공", warning: warning)
+        }
+    }
+    func menuBarLimit(for account: UsageAccount) -> UsageLimit? {
+        if let selected = preferences.limitSelections[account.id] { return account.limits.first(where: selected.matches) }
+        // Prefer the main Codex bucket; never fabricate a 5h/7d window from the plan.
+        let main = account.limits.filter { $0.id.hasPrefix("codex:") }
+        let choices = main.isEmpty ? account.limits : main
+        return choices.first(where: { $0.windowDurationMins == 300 })
+            ?? choices.first(where: { $0.windowDurationMins == 10080 }) ?? choices.first
+    }
+    @discardableResult
+    func selectLimit(_ limitID: String?, for accountID: String) -> Bool {
+        guard let account = accounts.first(where: { $0.id == accountID }) else { return false }
+        if let limitID {
+            guard let limit = account.limits.first(where: { $0.id == limitID }) else { return false }
+            preferences.limitSelections[accountID] = LimitSelection(id: limit.id, windowDurationMins: limit.windowDurationMins)
+        } else { preferences.limitSelections.removeValue(forKey: accountID) }
+        return true
+    }
+    func name(for account: UsageAccount) -> String { preferences.aliases[account.id] ?? account.defaultName }
+    func icon(for account: UsageAccount) -> String { preferences.icons[account.id] ?? account.symbol }
+    func color(for id: String) -> AccountColor {
+        if let stored = preferences.iconColors[id], let color = AccountColor(rawValue: stored) { return color }
+        let index = displayAccounts.firstIndex(where: { $0.id == id }) ?? 0
+        return AccountColor.allCases[index % AccountColor.allCases.count]
+    }
+    @discardableResult
+    func setColor(_ color: AccountColor, for id: String) -> Bool {
+        guard accounts.contains(where: { $0.id == id }) else { return false }
+        preferences.iconColors[id] = color.rawValue
+        return true
+    }
+    func resetColor(for id: String) {
+        guard accounts.contains(where: { $0.id == id }) else { return }
+        let used = Set(accounts.filter { $0.id != id }.map { color(for: $0.id) })
+        let automatic = AccountColor.allCases.first(where: { !used.contains($0) }) ?? .blue
+        preferences.iconColors[id] = automatic.rawValue
+    }
+    func toggleAppearance(for id: String) {
+        guard accounts.contains(where: { $0.id == id }) else { return }
+        appearanceAccountID = appearanceAccountID == id ? nil : id
+    }
+    func closeAppearance() { appearanceAccountID = nil }
+    @discardableResult
+    func setIcon(_ icon: AccountIcon, for id: String) -> Bool {
+        guard accounts.contains(where: { $0.id == id }) else { return false }
+        preferences.icons[id] = icon.rawValue
+        return true
+    }
+    func setMode(_ mode: DisplayMode) { preferences.mode = mode }
+    func setMenuBarMode(_ mode: MenuBarMode) { preferences.menuBarMode = mode }
+    func setShowMenuBarNames(_ show: Bool) { preferences.showMenuBarNames = show }
+    func select(_ id: String) {
+        guard accounts.contains(where: { $0.id == id }) else { return }
+        preferences.selectedAccountID = id
+    }
+    @discardableResult
+    func rename(_ id: String, to text: String) -> Bool {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard accounts.contains(where: { $0.id == id }), !clean.isEmpty, clean.count <= 24 else { return false }
+        preferences.aliases[id] = clean
+        return true
+    }
+    func start() {
+        started = true
+        if !isDemo { refresh() }
+    }
+    func refresh() {
+        guard !suspended else { return }
+        if isDemo {
+            guard !isRefreshing else { return }
+            isRefreshing = true
+            demoGeneration += 1
+            let generation = demoGeneration
+            refreshTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                guard let self, generation == demoGeneration else { return }
+                lastDemoRefresh = Date()
+                isRefreshing = false
+            }
+            return
+        }
+        for id in profileOrder { enqueue(id) }
+        pump()
+    }
+    private func enqueue(_ id: String) {
+        guard !suspended, let runtime = runtimes[id], active[id] == nil, !queue.contains(id),
+              runtime.blockedUntil.map({ Date() >= $0 }) ?? true else { return }
+        runtime.automatic?.cancel()
+        runtime.nextAttemptAt = nil
+        runtime.status = "조회 대기"
+        queue.append(id)
+    }
+    private func pump() {
+        guard !suspended else { return }
+        while active.count < 2, !queue.isEmpty {
+            let id = queue.removeFirst()
+            guard let runtime = runtimes[id] else { continue }
+            runtime.generation += 1
+            let generation = runtime.generation
+            runtime.status = "조회 중…"
+            runtime.lastAttemptAt = Date()
+            active[id] = Task { [weak self] in
+                let result: Result<CodexSnapshot, BoundFailure>
+                do { result = .success(try await CodexClient().fetch(configuration: runtime.configuration)) }
+                catch { result = .failure(error as? BoundFailure ?? BoundFailure(identity: nil, reason: .unavailable)) }
+                self?.complete(id: id, generation: generation, result: result)
+            }
+        }
+        publish()
+    }
+    private func complete(id: String, generation: Int, result: Result<CodexSnapshot, BoundFailure>) {
+        // CodexClient has already reaped its child before releasing this global slot.
+        active[id] = nil
+        guard let runtime = runtimes[id] else { pump(); return }
+        guard runtime.generation == generation, !suspended else {
+            if !suspended { enqueue(id); pump() }
+            else { publish() }
+            return
+        }
+        switch result {
+        case .success(let snapshot):
+            if let expected = runtime.expectedID, expected != snapshot.accountID {
+                fail(runtime, BoundFailure(identity: nil, reason: .identityChanged))
+            } else if profileOrder.contains(where: { other in other != id && runtimes[other]?.account?.id == snapshot.accountID }) {
+                runtime.account = nil
+                runtime.updatedAt = nil
+                runtime.lastFailure = nil
+                runtime.duplicateAccount = true
+                runtime.status = "같은 계정이 이미 연결되어 있습니다"
+                schedule(runtime, after: 60)
+            } else {
+                runtime.account = UsageAccount(id: snapshot.accountID, defaultName: snapshot.email ?? "Codex 계정", symbol: "person", limits: snapshot.limits, email: snapshot.email, planType: snapshot.planType)
+                runtime.updatedAt = snapshot.fetchedAt
+                runtime.lastSuccessAt = snapshot.fetchedAt
+                runtime.lastFailure = nil
+                runtime.duplicateAccount = false
+                runtime.failures = 0
+                runtime.blockedUntil = nil
+                runtime.status = snapshot.limits.isEmpty ? "제공된 한도 없음" : "조회 완료"
+                schedule(runtime, after: 60)
+                if let account = runtime.account { onFreshSnapshot?(account, snapshot.fetchedAt) }
+            }
+        case .failure(let failure): fail(runtime, failure)
+        }
+        publish()
+        if !accounts.contains(where: { $0.id == preferences.selectedAccountID }), let first = accounts.first {
+            preferences.selectedAccountID = first.id
+        }
+        pump()
+    }
+    private func fail(_ runtime: ProfileRuntime, _ failure: BoundFailure) {
+        runtime.lastFailure = failure.reason
+        runtime.duplicateAccount = false
+        if failure.identity == nil || failure.identity != runtime.account?.id || failure.reason == .identityChanged || failure.reason == .unsupportedAuth {
+            runtime.account = nil
+            runtime.updatedAt = nil
+        }
+        runtime.failures = min(runtime.failures + 1, 6)
+        var delay = min(900, 30 * pow(2, Double(runtime.failures - 1)))
+        if case .rateLimited(let hint) = failure.reason, let hint, hint <= 86_400 { delay = max(delay, hint) }
+        delay += Double.random(in: 0...delay * 0.15)
+        runtime.blockedUntil = Date().addingTimeInterval(delay)
+        runtime.status = failure.reason.message + (runtime.account == nil ? "" : " · 마지막 정상값")
+        schedule(runtime, after: delay)
+    }
+    private func schedule(_ runtime: ProfileRuntime, after delay: TimeInterval) {
+        runtime.automatic?.cancel()
+        runtime.nextAttemptAt = nil
+        guard started, !suspended else { return }
+        runtime.nextAttemptAt = Date().addingTimeInterval(delay)
+        let id = runtime.id
+        runtime.automatic = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            enqueue(id)
+            pump()
+        }
+    }
+    private func publish() {
+        guard !isDemo else { return }
+        var seen = Set<String>()
+        accounts = profileOrder.compactMap { runtimes[$0]?.account }.filter { seen.insert($0.id).inserted }
+        if let appearanceAccountID, !accounts.contains(where: { $0.id == appearanceAccountID }) { self.appearanceAccountID = nil }
+        // Remember automatic colors by identity so removing another profile does not change them.
+        for account in accounts where preferences.iconColors[account.id] == nil { resetColor(for: account.id) }
+        isRefreshing = !active.isEmpty || !queue.isEmpty
+        lastUpdated = profileOrder.compactMap { runtimes[$0]?.updatedAt }.max()
+        let errors = profileOrder.compactMap { runtimes[$0] }.filter { $0.failures > 0 || $0.status.contains("이미 연결") }
+        if isRefreshing { statusMessage = "Codex CLI · 계정별 갱신 중…" }
+        else if let error = errors.first { statusMessage = error.status }
+        else { statusMessage = "Codex CLI · \(accounts.count)개 계정 조회 완료" }
+    }
+    func accountStatus(_ id: String) -> String? {
+        guard !isDemo else { return nil }
+        return profileOrder.compactMap { runtimes[$0] }.first(where: { $0.account?.id == id })?.status
+    }
+    func accountUpdatedAt(_ id: String) -> Date? {
+        profileOrder.compactMap { runtimes[$0] }.first(where: { $0.account?.id == id })?.updatedAt
+    }
+    func canRetryConnection(_ id: String, now: Date = Date()) -> Bool {
+        guard !isDemo, !suspended, let runtime = runtimes[id] else { return false }
+        return active[id] == nil && !queue.contains(id) && (runtime.blockedUntil.map { now >= $0 } ?? true)
+    }
+    func retryConnection(_ id: String) {
+        guard canRetryConnection(id) else { return }
+        enqueue(id)
+        pump()
+    }
+    func connectionDiagnostics(now: Date = Date()) -> [ConnectionDiagnostic] {
+        if isDemo {
+            return [
+                ConnectionDiagnostic(id: "demo-personal", name: "개인 계정", email: nil, phase: .healthy,
+                    reason: nil, guidance: "현재 정상 조회된 값입니다.", lastAttemptAt: now.addingTimeInterval(-20),
+                    lastSuccessAt: now.addingTimeInterval(-18), nextAttemptAt: now.addingTimeInterval(42),
+                    failureCount: 0, retainsSnapshot: false, canRetry: false),
+                ConnectionDiagnostic(id: "demo-work", name: "업무 계정", email: nil, phase: .failed,
+                    reason: CodexFailure.timeout.message, guidance: CodexFailure.timeout.diagnosticGuidance,
+                    lastAttemptAt: now.addingTimeInterval(-45), lastSuccessAt: now.addingTimeInterval(-180),
+                    nextAttemptAt: now.addingTimeInterval(30), failureCount: 2, retainsSnapshot: true, canRetry: false),
+                ConnectionDiagnostic(id: "demo-login", name: "추가 계정", email: nil, phase: .failed,
+                    reason: CodexFailure.authentication.message, guidance: CodexFailure.authentication.diagnosticGuidance,
+                    lastAttemptAt: now.addingTimeInterval(-10), lastSuccessAt: nil,
+                    nextAttemptAt: now.addingTimeInterval(25), failureCount: 1, retainsSnapshot: false, canRetry: false)
+            ]
+        }
+        return profileOrder.enumerated().compactMap { index, id in
+            guard let runtime = runtimes[id] else { return nil }
+            let identity = runtime.account?.id ?? runtime.expectedID
+            let name = runtime.account.map { self.name(for: $0) }
+                ?? identity.flatMap { preferences.aliases[$0] }
+                ?? (id == "default" ? "기본 Codex CLI" : "추가 계정 \(index + 1)")
+            let phase: ConnectionPhase
+            if suspended { phase = .paused }
+            else if active[id] != nil { phase = .refreshing }
+            else if queue.contains(id) { phase = .queued }
+            else if runtime.duplicateAccount { phase = .duplicate }
+            else if runtime.lastFailure != nil { phase = .failed }
+            else if let account = runtime.account, let updated = runtime.updatedAt {
+                let expired = account.limits.contains { $0.resetsAt.map { now >= $0 } ?? false }
+                phase = now.timeIntervalSince(updated) >= 180 || expired ? .stale : .healthy
+            } else { phase = .waiting }
+            let guidance: String
+            if suspended { guidance = "앱이 절전 등으로 갱신을 쉬고 있습니다. 복귀하면 다시 확인합니다." }
+            else if phase == .refreshing || phase == .queued { guidance = "조회가 끝나면 상태가 자동으로 갱신됩니다." }
+            else if runtime.duplicateAccount { guidance = "다른 연결에서 같은 계정을 조회하고 있습니다. 계정 관리에서 중복 연결을 확인해주세요." }
+            else if let failure = runtime.lastFailure { guidance = failure.diagnosticGuidance }
+            else if phase == .stale { guidance = "최근 값 또는 초기화 이후 값을 확인해야 합니다. 다시 확인을 눌러주세요." }
+            else if phase == .healthy { guidance = runtime.account?.limits.isEmpty == true ? "연결은 정상이며 제공된 한도 구간이 없습니다. 무제한을 뜻하지는 않습니다." : "현재 정상 조회된 값입니다." }
+            else { guidance = "아직 정상 조회가 완료되지 않았습니다." }
+            return ConnectionDiagnostic(id: id, name: name, email: runtime.account?.email, phase: phase,
+                reason: runtime.duplicateAccount ? "같은 계정이 이미 연결되어 있습니다" : runtime.lastFailure?.message,
+                guidance: guidance, lastAttemptAt: runtime.lastAttemptAt, lastSuccessAt: runtime.lastSuccessAt,
+                nextAttemptAt: runtime.nextAttemptAt, failureCount: runtime.failures,
+                retainsSnapshot: runtime.lastFailure != nil && runtime.account != nil,
+                canRetry: canRetryConnection(id, now: now))
+        }
+    }
+    func accountWarning(for account: UsageAccount, now: Date = Date()) -> String? {
+        guard !isDemo else { return nil }
+        let runtime = profileOrder.compactMap { runtimes[$0] }.first { $0.account?.id == account.id }
+        return SnapshotHealth.warning(failed: (runtime?.failures ?? 0) > 0, updatedAt: runtime?.updatedAt,
+            resetsAt: menuBarLimit(for: account)?.resetsAt, now: now)
+    }
+    func refreshCandidates() {
+        guard let configuration else { return }
+        candidates = ProfileDiscovery.discover(base: configuration)
+        accountMessage = nil
+    }
+    func isRegistered(_ candidate: ProfileCandidate) -> Bool {
+        if let configuration, candidate.home.resolvingSymlinksInPath() == configuration.home.resolvingSymlinksInPath() { return true }
+        if let configuration, let primary = try? CredentialBinding.read(home: configuration.home), primary.accountID == candidate.id { return true }
+        return preferences.profiles.contains { $0.expectedAccountID == candidate.id }
+    }
+    @discardableResult
+    func addProfile(_ candidate: ProfileCandidate) -> Bool {
+        guard let configuration else { return false }
+        guard let current = try? ProfileDiscovery.candidate(home: candidate.home, source: candidate.source), current.id == candidate.id else {
+            accountMessage = "프로필 계정이 바뀌었습니다. 목록을 다시 확인해주세요."
+            return false
+        }
+        guard !isRegistered(current) else { accountMessage = "이미 연결된 계정입니다"; return false }
+        let profile = CodexProfile(id: UUID().uuidString, homePath: current.home.path, expectedAccountID: current.id)
+        preferences.profiles.append(profile)
+        runtimes[profile.id] = ProfileRuntime(id: profile.id, configuration: profile.configuration(using: configuration), expectedID: profile.expectedAccountID)
+        profileOrder.append(profile.id)
+        accountMessage = "계정을 추가했습니다"
+        if started { enqueue(profile.id); pump() }
+        return true
+    }
+    func addProfileFolder(_ home: URL) {
+        guard let candidate = try? ProfileDiscovery.candidate(home: home, source: "선택한 프로필") else {
+            accountMessage = "이 폴더에서 Codex ChatGPT 로그인을 확인할 수 없습니다"
+            return
+        }
+        if !candidates.contains(where: { $0.id == candidate.id }) { candidates.append(candidate) }
+        _ = addProfile(candidate)
+    }
+    var registeredProfiles: [CodexProfile] { preferences.profiles }
+    func email(for profile: CodexProfile) -> String? {
+        runtimes[profile.id]?.account?.email ?? (try? CredentialBinding.read(home: URL(fileURLWithPath: profile.homePath)))?.email
+    }
+    func profileStatus(_ id: String) -> String { runtimes[id]?.status ?? "연결 대기" }
+    func removeProfile(_ id: String) {
+        guard id != "default", let runtime = runtimes.removeValue(forKey: id) else { return }
+        runtime.generation += 1
+        runtime.automatic?.cancel()
+        active[id]?.cancel()
+        queue.removeAll { $0 == id }
+        profileOrder.removeAll { $0 == id }
+        preferences.profiles.removeAll { $0.id == id }
+        publish()
+        if !accounts.contains(where: { $0.id == preferences.selectedAccountID }), let first = accounts.first { preferences.selectedAccountID = first.id }
+        pump()
+    }
+    func pause() {
+        suspended = true
+        demoGeneration += 1
+        refreshTask?.cancel()
+        queue.removeAll()
+        for runtime in runtimes.values { runtime.generation += 1; runtime.automatic?.cancel(); runtime.nextAttemptAt = nil }
+        for task in active.values { task.cancel() }
+        if isDemo { isRefreshing = false } else { publish() }
+    }
+    func resume() {
+        suspended = false
+        for runtime in runtimes.values {
+            if let blocked = runtime.blockedUntil, blocked > Date() { schedule(runtime, after: blocked.timeIntervalSinceNow) }
+            else { enqueue(runtime.id) }
+        }
+        pump()
+    }
+    func stop() { pause(); refreshTask = nil }
+    func shutdown() async {
+        let demo = refreshTask
+        pause()
+        let jobs = Array(active.values)
+        await demo?.value
+        for job in jobs { await job.value }
+        active.removeAll()
+        refreshTask = nil
+    }
+    private func persist() {
+        if let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: Self.preferencesKey) }
+    }
+}
