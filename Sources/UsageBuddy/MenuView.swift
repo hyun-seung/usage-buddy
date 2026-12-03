@@ -252,6 +252,38 @@ struct AccountView: View {
                     LimitView(limit: limit, mode: store.preferences.mode, accountColor: store.color(for: account.id))
                 }
             }
+            if showEmailAlways {
+                Divider()
+                HStack {
+                    Text("알림 받을 구간").font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    Picker("알림 받을 구간", selection: Binding(
+                        get: { store.preferences.notificationLimitSelections[account.id] == nil },
+                        set: { store.setAllNotificationLimits($0, for: account.id) })) {
+                        Text("모든 구간").tag(true)
+                        Text("직접 선택").tag(false)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                        .accessibilityLabel("\(store.name(for: account)) 알림 구간 방식")
+                }
+                if let selected = store.preferences.notificationLimitSelections[account.id] {
+                    ForEach(account.limits) { limit in
+                        Toggle(limit.selectionTitle, isOn: Binding(
+                            get: { store.isNotificationLimitEnabled(limit, for: account.id) },
+                            set: { store.setNotificationLimit(limit, enabled: $0, for: account.id) }))
+                            .toggleStyle(.checkbox).font(.system(size: 11))
+                            .accessibilityLabel("\(store.name(for: account)) \(limit.selectionTitle) 알림")
+                    }
+                    if selected.isEmpty {
+                        Text("선택한 구간 없음 · 이 계정의 알림을 받지 않습니다.")
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                    } else if !selected.allSatisfy({ selection in account.limits.contains(where: { selection.matches($0) }) }) {
+                        Text("선택한 구간 중 현재 제공되지 않는 구간이 있습니다. 새 구간으로 자동 대체하지 않습니다.")
+                            .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Text("부족·초기화 알림에 공통 적용합니다. 알림 켜기는 일반 설정에서 관리합니다.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if account.limits.isEmpty {
                 Text("이 계정에서 제공된 사용 한도 구간이 없습니다. 무제한을 의미하지는 않습니다.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

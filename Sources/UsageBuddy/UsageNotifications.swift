@@ -87,6 +87,7 @@ struct UsageNotificationPolicy {
 }
 
 struct UsageResetObservation {
+    let accountID: String
     let cycle: Int
     let usedPercent: Double
     let fetchedAt: Date
@@ -107,7 +108,7 @@ struct UsageResetNotificationPolicy {
         let key = UsageNotificationPolicy.key(accountID: accountID, limit: limit)
         let previous = observations[key]
         if let previous, fetchedAt < previous.fetchedAt { return nil }
-        let current = UsageResetObservation(cycle: cycle, usedPercent: used, fetchedAt: fetchedAt,
+        let current = UsageResetObservation(accountID: accountID, cycle: cycle, usedPercent: used, fetchedAt: fetchedAt,
                                             planType: SubscriptionPlan.known(planType))
         if let candidate = pending[key], candidate.cycle == cycle, candidate.planType == current.planType {
             observations[key] = current
@@ -138,12 +139,21 @@ struct UsageResetNotificationPolicy {
         observations.removeAll()
         pending.removeAll()
     }
+    mutating func clearSession(accountID: String) {
+        observations = observations.filter { $0.value.accountID != accountID }
+        pending = pending.filter { $0.value.accountID != accountID }
+    }
     private mutating func trimObservations() {
         if observations.count > 512 {
             observations = Dictionary(uniqueKeysWithValues: observations.sorted { $0.value.fetchedAt > $1.value.fetchedAt }.prefix(512).map { ($0.key, $0.value) })
             pending = pending.filter { observations[$0.key] != nil }
         }
     }
+}
+
+private enum NotificationWindowScope: Equatable {
+    case all
+    case selected(Set<LimitSelection>)
 }
 
 @MainActor
@@ -160,6 +170,7 @@ final class UsageNotificationController: ObservableObject {
     private var policy: UsageNotificationPolicy
     private var resetPolicy: UsageResetNotificationPolicy
     private var inFlight: Set<String> = []
+    private var scopesByAccount: [String: NotificationWindowScope] = [:]
     private static let ledgerKey = "notifications.ledger.v1"
     private static let resetLedgerKey = "notifications.resetLedger.v1"
     var canChange: Bool { service != nil }
@@ -169,7 +180,7 @@ final class UsageNotificationController: ObservableObject {
         if let feedback { return feedback }
         if !enabled && !resetEnabled { return "원하는 알림을 켜면 macOS 알림 권한을 요청합니다." }
         switch permission {
-        case .allowed: return "알림 허용됨 · 모든 연결 계정의 한도 구간을 확인합니다."
+        case .allowed: return "알림 허용됨 · 계정 설정에서 선택한 구간을 확인합니다."
         case .denied: return "알림이 차단되어 있습니다. 시스템 설정 → 알림 → UsageBuddy에서 허용해주세요."
         case .unknown: return "알림 권한을 확인해주세요."
         }
@@ -235,12 +246,19 @@ final class UsageNotificationController: ObservableObject {
             feedback = "테스트 알림을 요청했습니다. 집중 모드·배너 설정에 따라 표시가 달라질 수 있습니다."
         } catch { feedback = "테스트 알림을 보내지 못했습니다. macOS 알림 설정을 확인해주세요." }
     }
-    func receive(_ account: UsageAccount, displayName: String, fetchedAt: Date, now: Date = Date()) async {
+    func receive(_ account: UsageAccount, displayName: String, fetchedAt: Date, now: Date = Date(), allowedLimits: [LimitSelection]? = nil) async {
         guard enabled || resetEnabled, let service else { return }
         await refresh()
         guard (enabled || resetEnabled), permission == .allowed else { return }
+        let scope: NotificationWindowScope = allowedLimits.map { .selected(Set($0)) } ?? .all
+        if let previous = scopesByAccount[account.id], previous != scope {
+            // Changing one account's scope must not create retrospective reset alerts or erase other baselines.
+            resetPolicy.clearSession(accountID: account.id)
+        }
+        scopesByAccount[account.id] = scope
         let safeName = displayName.contains("@") ? "Codex 계정" : displayName
         for limit in account.limits {
+            if let allowedLimits, !allowedLimits.contains(where: { $0.matches(limit) }) { continue }
             let resetKey = resetEnabled ? resetPolicy.observe(accountID: account.id, planType: account.planType,
                 limit: limit, fetchedAt: fetchedAt, now: now) : nil
             if resetEnabled, let key = resetKey, inFlight.insert("reset:" + key).inserted {

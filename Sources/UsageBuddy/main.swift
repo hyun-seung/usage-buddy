@@ -80,7 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             let alias = store.name(for: account)
             let name = (alias.contains("@") ? "Codex 계정" : alias) + " (" + store.color(for: account.id).title + ")"
-            Task { await self.usageNotifications.receive(account, displayName: name, fetchedAt: fetchedAt) }
+            let allowedLimits = store.preferences.notificationLimitSelections[account.id]
+            Task { await self.usageNotifications.receive(account, displayName: name, fetchedAt: fetchedAt, allowedLimits: allowedLimits) }
         }
         let view = MenuView(store: store, settings: { [weak self] in self?.showSettings() },
                             about: { [weak self] in self?.showAbout() },

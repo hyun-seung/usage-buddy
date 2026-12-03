@@ -20,3 +20,6 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cach
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
  Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/UsageNotifications.swift Tests/ResetNotificationsMain.swift -o .build/reset-notification-tests
 .build/reset-notification-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/UsageNotifications.swift Tests/NotificationSelectionsMain.swift -o .build/notification-selection-tests
+.build/notification-selection-tests

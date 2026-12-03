@@ -42,7 +42,7 @@ struct UsageLimit: Identifiable, Sendable {
     }
 }
 
-struct LimitSelection: Codable, Equatable {
+struct LimitSelection: Codable, Hashable {
     let id: String
     let windowDurationMins: Int?
     func matches(_ limit: UsageLimit) -> Bool { id == limit.id && windowDurationMins == limit.windowDurationMins }
@@ -135,8 +135,10 @@ struct Preferences: Codable, Equatable {
     var limitSelections: [String: LimitSelection] = [:]
     var accountOrder: [String] = []
     var hiddenAccountIDs: Set<String> = []
+    // Missing account entry means all windows; an explicit empty list mutes this account.
+    var notificationLimitSelections: [String: [LimitSelection]] = [:]
 
-    private enum CodingKeys: String, CodingKey { case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors, limitSelections, accountOrder, hiddenAccountIDs }
+    private enum CodingKeys: String, CodingKey { case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors, limitSelections, accountOrder, hiddenAccountIDs, notificationLimitSelections }
     init() {}
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -152,6 +154,7 @@ struct Preferences: Codable, Equatable {
         limitSelections = try container.decodeIfPresent([String: LimitSelection].self, forKey: .limitSelections) ?? [:]
         accountOrder = try container.decodeIfPresent([String].self, forKey: .accountOrder) ?? []
         hiddenAccountIDs = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAccountIDs) ?? []
+        notificationLimitSelections = try container.decodeIfPresent([String: [LimitSelection]].self, forKey: .notificationLimitSelections) ?? [:]
     }
 }
 
@@ -276,6 +279,10 @@ final class UsageStore: ObservableObject {
         restored.limitSelections = restored.limitSelections.filter {
             isValidID($0.key) && !$0.value.id.isEmpty && ($0.value.windowDurationMins.map { $0 > 0 } ?? true)
         }
+        restored.notificationLimitSelections = restored.notificationLimitSelections.filter { isValidID($0.key) }.mapValues { selections in
+            var seen = Set<LimitSelection>()
+            return selections.filter { !$0.id.isEmpty && ($0.windowDurationMins.map { $0 > 0 } ?? true) && seen.insert($0).inserted }
+        }
         restored.aliases = restored.aliases.reduce(into: [:]) { result, entry in
             let clean = entry.value.trimmingCharacters(in: .whitespacesAndNewlines)
             if isValidID(entry.key), !clean.isEmpty {
@@ -336,6 +343,25 @@ final class UsageStore: ObservableObject {
         guard accounts.contains(where: { $0.id == id }) else { return }
         if visible { preferences.hiddenAccountIDs.remove(id) }
         else { preferences.hiddenAccountIDs.insert(id) }
+    }
+    func isNotificationLimitEnabled(_ limit: UsageLimit, for accountID: String) -> Bool {
+        preferences.notificationLimitSelections[accountID].map { selections in selections.contains { $0.matches(limit) } } ?? true
+    }
+    func setAllNotificationLimits(_ all: Bool, for accountID: String) {
+        guard let account = accounts.first(where: { $0.id == accountID }) else { return }
+        if all { preferences.notificationLimitSelections.removeValue(forKey: accountID) }
+        else if preferences.notificationLimitSelections[accountID] == nil {
+            preferences.notificationLimitSelections[accountID] = account.limits.map { LimitSelection(id: $0.id, windowDurationMins: $0.windowDurationMins) }
+        }
+    }
+    func setNotificationLimit(_ limit: UsageLimit, enabled: Bool, for accountID: String) {
+        guard let account = accounts.first(where: { $0.id == accountID }),
+              account.limits.contains(where: { $0.id == limit.id && $0.windowDurationMins == limit.windowDurationMins }) else { return }
+        var selected = preferences.notificationLimitSelections[accountID]
+            ?? account.limits.map { LimitSelection(id: $0.id, windowDurationMins: $0.windowDurationMins) }
+        selected.removeAll { $0.matches(limit) }
+        if enabled { selected.append(LimitSelection(id: limit.id, windowDurationMins: limit.windowDurationMins)) }
+        preferences.notificationLimitSelections[accountID] = selected
     }
     func canMoveAccount(_ id: String, by offset: Int) -> Bool {
         guard offset == -1 || offset == 1,
