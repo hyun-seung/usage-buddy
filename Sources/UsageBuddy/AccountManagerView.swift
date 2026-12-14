@@ -1,67 +1,113 @@
 import SwiftUI
 import AppKit
 
+private typealias AccountViewState<Value> = SwiftUI.State<Value>
+
 struct AccountManagerView: View {
     @ObservedObject var store: UsageStore
+    @ObservedObject var login: AccountLoginController
+    @AccountViewState<Bool> private var advanced = false
+    @AccountViewState<ConnectedAccount?> private var removing = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Codex 계정 관리").font(.system(size: 17, weight: .semibold))
+                Text("Codex 계정 관리").font(.title3.bold())
                 Spacer()
-                Button { store.refreshCandidates() } label: { Image(systemName: "arrow.clockwise") }.help("로그인 프로필 다시 찾기")
+                Button { login.clearMessage(); store.refreshCandidates() } label: { Image(systemName: "arrow.clockwise") }.help("로그인된 계정 다시 찾기")
             }
-            Text("이미 로그인된 계정을 이메일로 확인하고 추가하세요. 기존 CLI의 로그인 계정은 전환하지 않습니다.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("로그인된 계정").font(.system(size: 12, weight: .semibold))
-                    if store.candidates.isEmpty {
-                        Text("사용 가능한 로그인 프로필이 없습니다. 로그인한 Codex 프로필 폴더를 선택할 수 있습니다.")
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
-                    }
-                    ForEach(store.candidates) { candidate in
-                        HStack(spacing: 12) {
-                            Image(systemName: "person.crop.circle").font(.system(size: 23)).foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(candidate.email ?? "이메일 미제공").font(.system(size: 12, weight: .medium))
-                                    .textSelection(.enabled).lineLimit(2)
-                                Text(candidate.source).font(.system(size: 10)).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if store.isRegistered(candidate) {
-                                Label("연결됨", systemImage: "checkmark").font(.system(size: 11)).foregroundStyle(.secondary)
-                            } else {
-                                Button("추가") { store.addProfile(candidate) }.controlSize(.small)
-                            }
-                        }.padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
-                    }
-                    if !store.registeredProfiles.isEmpty {
-                        Divider().padding(.vertical, 4)
-                        Text("추가한 계정").font(.system(size: 12, weight: .semibold))
-                        ForEach(store.registeredProfiles) { profile in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(store.email(for: profile) ?? "계정 확인 필요").font(.system(size: 12)).textSelection(.enabled)
-                                    Text(store.profileStatus(profile.id)).font(.system(size: 10)).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button("연결 해제") { store.removeProfile(profile.id) }.controlSize(.small)
-                            }.padding(.vertical, 5)
-                        }
-                        Text("연결 해제는 UsageBuddy 목록에서만 제거합니다. 원래 로그인·인증 파일은 유지됩니다.")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
+            Text("계정을 추가하고 메뉴바에 표시할 계정을 고르세요.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button { login.start(store: store) } label: { Label("새 계정 로그인", systemImage: "person.badge.plus") }
+                    .disabled(!login.canStart)
+                if login.isWorking {
+                    ProgressView().controlSize(.small)
+                    Button("취소") { login.cancel() }
                 }
-            }.frame(height: 340)
-            if let message = store.accountMessage { Text(message).font(.system(size: 11)).foregroundStyle(.secondary) }
-            Divider()
-            Button("다른 Codex 프로필 폴더 선택") { chooseFolder() }
-        }.padding(22).frame(width: 470)
+                Spacer()
+            }
+            Text("브라우저에서 로그인하면 자동으로 추가됩니다. 기존 Codex 로그인은 유지됩니다.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let message = login.message ?? store.accountMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("연결된 계정").font(.headline)
+                    if store.connectedAccounts.isEmpty {
+                        Text("아직 연결된 계정이 없습니다. 새로 로그인하거나 아래에서 발견한 계정을 추가하세요.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(store.connectedAccounts) { item in
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(item.name).font(.system(size: 12, weight: .semibold)).lineLimit(2).textSelection(.enabled)
+                                    if let email = item.email, email != item.name {
+                                        Text(email).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                                    }
+                                    Text(item.source + " · " + item.status).font(.caption).foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 8)
+                                Button("연결 해제") { removing = item }.controlSize(.small).disabled(store.isDemo)
+                            }
+                            Toggle("메뉴바에 표시", isOn: Binding(
+                                get: { item.accountID.map { store.isMenuBarVisible($0) } ?? false },
+                                set: { value in if let id = item.accountID { store.setMenuBarVisible(value, for: id) } }))
+                                .toggleStyle(.switch).controlSize(.small).font(.caption)
+                                .disabled(item.accountID == nil)
+                                .accessibilityLabel("\(item.name) 메뉴바에 표시")
+                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+                    }
+                    Text("숨긴 계정도 연결과 자동 갱신은 유지됩니다. 연결 해제는 UsageBuddy 목록에서만 제거합니다.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    let available = store.candidates.filter { !store.isRegistered($0) }
+                    Divider().padding(.vertical, 3)
+                    HStack {
+                        Text("이 기기에서 발견한 계정").font(.headline)
+                        Spacer()
+                        Text("\(available.count)개").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if available.isEmpty {
+                        Text("추가할 로그인 계정이 없습니다. 위의 새 계정 로그인을 이용하세요.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(available) { candidate in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(candidate.email ?? "이메일 미제공").font(.system(size: 12, weight: .medium)).lineLimit(2)
+                                Text(candidate.source).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Button("추가") { login.clearMessage(); store.addProfile(candidate) }.controlSize(.small)
+                        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+                    }
+                    DisclosureGroup("고급: 기존 프로필 폴더로 연결", isExpanded: $advanced) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("별도로 관리하는 Codex 프로필이 있을 때만 사용하세요. 기본 위치는 홈 폴더의 .codex입니다.")
+                                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Button("기존 프로필 폴더 선택…") { chooseFolder() }
+                        }.padding(.top, 8)
+                    }.font(.caption)
+                }.padding(1)
+            }
+
+        }.padding(22).frame(width: 520, height: 610)
+        .confirmationDialog("이 계정의 연결을 해제할까요?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+            if let item = removing {
+                Button("연결 해제", role: .destructive) { login.clearMessage(); store.removeProfile(item.id); removing = nil }
+            }
+            Button("취소", role: .cancel) { removing = nil }
+        } message: { Text("로그인 정보는 삭제하지 않습니다. 발견한 계정에서 다시 추가할 수 있습니다.") }
     }
     private func chooseFolder() {
         let panel = NSOpenPanel()
-        panel.title = "로그인한 Codex 프로필 선택"
-        panel.message = "auth.json이 있는 Codex 프로필 폴더를 선택하세요. 인증 파일은 복사하거나 삭제하지 않습니다."
+        panel.title = "기존 Codex 프로필 선택"
+        panel.message = "auth.json이 있는 폴더를 선택하세요. 새 계정은 위의 새 계정 로그인을 이용하면 됩니다."
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -69,6 +115,7 @@ struct AccountManagerView: View {
         panel.begin { result in
             MainActor.assumeIsolated {
                 guard result == .OK, let url = panel.url else { return }
+                login.clearMessage()
                 store.addProfileFolder(url)
             }
         }

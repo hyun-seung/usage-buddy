@@ -20,7 +20,8 @@ CodexBar, Paseo, Node.js, 외부 Swift 패키지를 필수 의존성으로 추�
 | --- | --- |
 | `Sources/UsageBuddy/main.swift` | 앱 조립·NSStatusItem·팝오버·설정/진단 창·절전/복귀·종료 |
 | `Model.swift` | 상태·설정 저장·계정별 대기열·갱신/backoff·표시 모델·연결 진단 |
-| `Profiles.swift` | 기존 프로필 탐색·참조와 연결별 runtime |
+| `Profiles.swift` | 기존/앱 소유 프로필 탐색·참조와 연결별 runtime |
+| `AccountLogin.swift` | 사용자가 시작하는 독립 CLI 브라우저 로그인·취소·새 프로필 관리 |
 | `CodexClient.swift` | 제한된 CLI 프로세스·JSONL RPC·응답 변환·identity binding |
 | `MenuView.swift` / `AccountManagerView.swift` | 간단 요약·설정 탭·계정 관리 |
 | `ConnectionDiagnosticsView.swift` | 연결별 상태·실패 안내·다시 확인 |
@@ -100,3 +101,10 @@ UserDefaults에 표시 설정·별명·불투명 계정 ID·프로필 경로 참
 새 주기·잔여량 회복을 확인하지 못한 경우 알림을 생략합니다. 실제 OS 배너 표시 여부는 수락된 알림 요청과 구분합니다.
 
 연결 진단은 현재 runtime을 읽으며 창을 여는 것으로 별도 조회를 시작하지 않습니다. 시각과 오류 분류는 현재 실행 중 메모리에만 유지합니다.
+
+## 계정 연결과 표시
+
+기본 CLI 연결의 해제 상태는 Preferences에 저장하며 이전 설정은 기존 기본 연결을 유지합니다.
+연결된 계정의 metadata와 메뉴바 표시 여부를 조회 snapshot의 존재와 분리해, 최초 조회 전이나 실패 상태에서도 관리할 수 있습니다.
+기존 file 프로필의 연결 해제는 목록 참조만 제거합니다. 새 로그인은 매번 새 UUID 디렉터리를 사용하며 성공한 프로필은 자동 재발견합니다.
+계정 관리 창을 여는 동작은 프로필 탐색만 수행하고 새 로그인/디렉터리 생성은 버튼을 누를 때만 시작합니다.

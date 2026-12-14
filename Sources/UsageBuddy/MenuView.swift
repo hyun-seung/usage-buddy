@@ -9,6 +9,7 @@ struct MenuView: View {
     let about: () -> Void
     let quit: () -> Void
     let manageAccounts: () -> Void
+    let diagnoseConnections: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,34 +39,59 @@ struct MenuView: View {
                 ScrollView { accountRows }.frame(height: 230)
             } else { accountRows }
             Divider().padding(.horizontal, 14)
-            HStack(spacing: 12) {
-                Text(store.isDemo ? "예시" : store.isRefreshing ? "갱신 중…" : connectionNeedsAttention ? "연결 확인 필요" : "60초 자동 갱신")
-                    .font(.system(size: 10)).foregroundStyle(connectionNeedsAttention ? Color.orange : .secondary)
-                    .help(store.statusMessage + (store.lastUpdated.map { " · 마지막 정상 조회 " + $0.formatted(date: .omitted, time: .standard) } ?? ""))
-                Spacer(minLength: 4)
-                Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
-                    .disabled(!store.canRefresh).help(store.isDemo ? "샘플 다시 읽기" : "사용량 새로고침")
-                    .accessibilityLabel("새로고침")
-                Button("설정", action: settings)
-                Menu {
-                    if !store.isDemo { Button("계정 추가·관리", action: manageAccounts) }
-                    Button("UsageBuddy 정보", action: about)
-                    Divider()
-                    Button("UsageBuddy 종료", action: quit)
-                } label: { Image(systemName: "ellipsis") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("더 보기").accessibilityLabel("더 보기")
-            }.buttonStyle(.plain).font(.system(size: 12)).padding(.horizontal, 16).padding(.vertical, 12)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let feedback = store.refreshPresentation(now: context.date)
+                HStack(spacing: 8) {
+                    Button(action: openConnectionDetails) {
+                        Label(feedback.title, systemImage: feedback.symbol)
+                            .lineLimit(1).truncationMode(.tail)
+                    }.buttonStyle(.plain).font(.system(size: 10))
+                        .foregroundStyle(feedback.needsAttention ? Color.orange : .secondary)
+                        .help(feedbackHelp(now: context.date))
+                        .accessibilityIdentifier("refresh-feedback")
+                    Spacer(minLength: 0)
+                    Button { store.refreshManually() } label: {
+                        HStack(spacing: 4) {
+                            if store.isRefreshing {
+                                ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 12, height: 12)
+                            } else { Image(systemName: "arrow.clockwise") }
+                            Text(store.isRefreshing ? "갱신 중" : "새로고침")
+                        }
+                    }.buttonStyle(.bordered).controlSize(.small)
+                        .disabled(store.isRefreshing || !store.canRefresh)
+                        .help(store.refreshHelp(now: context.date))
+                        .accessibilityIdentifier("refresh-usage")
+                        .accessibilityLabel(store.isRefreshing ? "사용량 갱신 중" : "사용량 새로고침")
+                    Button("설정", action: settings).buttonStyle(.borderless)
+                    Menu {
+                        if !store.isDemo {
+                            Button("연결 상태 진단", action: diagnoseConnections)
+                            Button("계정 추가·관리", action: manageAccounts)
+                        }
+                        Button("UsageBuddy 정보", action: about)
+                        Divider()
+                        Button("UsageBuddy 종료", action: quit)
+                    } label: { Image(systemName: "ellipsis") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("더 보기").accessibilityLabel("더 보기")
+                }.font(.system(size: 12)).padding(.horizontal, 14).padding(.vertical, 10)
+            }
         }
         .frame(width: 340)
         .fixedSize(horizontal: false, vertical: true)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var connectionNeedsAttention: Bool {
-        !store.isDemo && store.connectionDiagnostics().contains { item in
-            item.phase == .failed || item.phase == .duplicate || item.phase == .stale
+    private func openConnectionDetails() {
+        if store.connectedAccounts.isEmpty { manageAccounts() }
+        else { diagnoseConnections() }
+    }
+    private func feedbackHelp(now: Date) -> String {
+        var text = store.refreshHelp(now: now) + " · 클릭해 연결 상태 확인"
+        if let result = store.refreshActionResult {
+            text = result.message + " · " + result.finishedAt.formatted(date: .omitted, time: .standard) + "\n" + text
         }
+        return text
     }
 
     private var accountRows: some View {
@@ -508,7 +534,7 @@ struct SettingsView: View {
                     }
                 }.padding(1)
             }
-            Text("이메일은 계정을 구분하기 위해 표시합니다. 로그인·로그아웃은 기존 Codex CLI에서 관리합니다.")
+            Text("이메일은 계정을 구분하기 위해 표시합니다. 로그인·연결 해제는 계정 추가·관리에서 진행하세요.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20)
     }

@@ -10,8 +10,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var store: UsageStore!
     var loginLaunch: LoginLaunchController!
     var usageNotifications: UsageNotificationController!
+    var accountLogin: AccountLoginController!
     var activationObserver: NSObjectProtocol?
     var settingsWindow: NSWindow?
+    var menuPreviewWindow: NSWindow?
     var accountsWindow: NSWindow?
     var diagnosticsWindow: NSWindow?
     var observer: AnyCancellable?
@@ -75,7 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task { await self?.usageNotifications.refresh() }
             }
         }
-        store = UsageStore(defaults: defaults, configuration: isSmoke || isPreview ? nil : .discover())
+        let configuration: CodexConfiguration? = isSmoke || isPreview ? nil : .discover()
+        store = UsageStore(defaults: defaults, configuration: configuration)
+        accountLogin = AccountLoginController(configuration: configuration)
         store.onFreshSnapshot = { [weak self] account, fetchedAt in
             guard let self else { return }
             let alias = store.name(for: account)
@@ -86,7 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let view = MenuView(store: store, settings: { [weak self] in self?.showSettings() },
                             about: { [weak self] in self?.showAbout() },
                             quit: { NSApp.terminate(nil) },
-                            manageAccounts: { [weak self] in self?.showAccounts() })
+                            manageAccounts: { [weak self] in self?.showAccounts() },
+                            diagnoseConnections: { [weak self] in self?.showDiagnostics() })
         let controller = NSHostingController(rootView: view)
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller
@@ -114,7 +119,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if isPreview {
             previewTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    if arguments.contains("--preview-diagnostics") {
+                    if arguments.contains("--preview-menu-window"), let self {
+                        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+                        window.title = "UsageBuddy 샘플 메뉴"
+                        window.styleMask = [.titled, .closable]
+                        window.isReleasedWhenClosed = false
+                        window.center()
+                        self.menuPreviewWindow = window
+                        window.orderFront(nil)
+                        print("menu-preview-window=\(window.windowNumber)")
+                    } else if arguments.contains("--preview-accounts") {
+                        self?.showAccounts()
+                        print("accounts-preview-window=\(self?.accountsWindow?.windowNumber ?? 0)")
+                    } else if arguments.contains("--preview-diagnostics") {
                         self?.showDiagnostics()
                         print("diagnostics-preview-window=\(self?.diagnosticsWindow?.windowNumber ?? 0)")
                     } else if let index = arguments.firstIndex(of: "--settings-tab"),
@@ -219,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showDiagnostics() {
         popover.performClose(nil)
         if diagnosticsWindow == nil {
-            let controller = NSHostingController(rootView: ConnectionDiagnosticsView(store: store))
+            let controller = NSHostingController(rootView: ConnectionDiagnosticsView(store: store, manageAccounts: { [weak self] in self?.showAccounts() }))
             let window = NSWindow(contentViewController: controller)
             window.title = "UsageBuddy 연결 상태 진단"
             window.styleMask = [.titled, .closable]
@@ -234,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.performClose(nil)
         store.refreshCandidates()
         if accountsWindow == nil {
-            let controller = NSHostingController(rootView: AccountManagerView(store: store))
+            let controller = NSHostingController(rootView: AccountManagerView(store: store, login: accountLogin))
             let window = NSWindow(contentViewController: controller)
             window.title = "UsageBuddy 계정 관리"
             window.styleMask = [.titled, .closable]
@@ -250,7 +267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "UsageBuddy",
-            .applicationVersion: "메뉴바 UI 미리보기",
+            .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "개발 빌드",
+            .version: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
             .credits: NSAttributedString(string: "Codex 구독 한도를 위한 macOS 메뉴바 앱\n공식 Codex CLI로 조회합니다.")
         ])
     }
@@ -365,6 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         store?.pause()
         Task { @MainActor [weak self] in
+            await self?.accountLogin?.shutdown()
             await self?.store?.shutdown()
             sender.reply(toApplicationShouldTerminate: true)
         }
@@ -379,8 +398,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activationObserver = nil
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         workspaceObservers.removeAll()
+        accountLogin?.cancel()
         store?.stop()
         popover.performClose(nil)
+        menuPreviewWindow?.close()
         settingsWindow?.close()
         accountsWindow?.close()
         diagnosticsWindow?.close()

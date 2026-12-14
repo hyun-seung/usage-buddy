@@ -169,7 +169,7 @@ final class CodexClient: @unchecked Sendable {
             let input = Pipe(), output = Pipe()
             child.executableURL = config.executable
             child.arguments = ["app-server", "--stdio", "-c", "analytics.enabled=false", "-c", "cli_auth_credentials_store=\"file\""]
-            let allowed = ["HOME", "TMPDIR", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+            let allowed = ["HOME", "TMPDIR", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CODEX_CA_CERTIFICATE"]
             var environment = ProcessInfo.processInfo.environment.filter { allowed.contains($0.key) }
             environment["CODEX_HOME"] = config.home.path
             environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
@@ -244,7 +244,7 @@ final class CodexClient: @unchecked Sendable {
                 }
                 throw CodexFailure.timeout
             }
-            _ = try rpc("initialize", ["clientInfo": ["name": "usagebuddy", "version": "0.1.0"], "capabilities": ["experimentalApi": false]])
+            _ = try rpc("initialize", ["clientInfo": ["name": "usagebuddy", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"], "capabilities": ["experimentalApi": false]])
             try send(["method": "initialized"])
             let first = try JSONDecoder().decode(AccountResponse.self, from: rpc("account/read", ["refreshToken": false]))
             try first.validate(binding: before)

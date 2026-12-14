@@ -23,3 +23,9 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cach
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
  Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/UsageNotifications.swift Tests/NotificationSelectionsMain.swift -o .build/notification-selection-tests
 .build/notification-selection-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/AccountLogin.swift Tests/AccountOnboardingMain.swift -o .build/account-onboarding-tests
+.build/account-onboarding-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Tests/RefreshFeedbackMain.swift -o .build/refresh-feedback-tests
+.build/refresh-feedback-tests

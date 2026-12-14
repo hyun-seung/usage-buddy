@@ -137,8 +137,9 @@ struct Preferences: Codable, Equatable {
     var hiddenAccountIDs: Set<String> = []
     // Missing account entry means all windows; an explicit empty list mutes this account.
     var notificationLimitSelections: [String: [LimitSelection]] = [:]
+    var defaultProfileDisconnected = false
 
-    private enum CodingKeys: String, CodingKey { case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors, limitSelections, accountOrder, hiddenAccountIDs, notificationLimitSelections }
+    private enum CodingKeys: String, CodingKey { case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors, limitSelections, accountOrder, hiddenAccountIDs, notificationLimitSelections, defaultProfileDisconnected }
     init() {}
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -155,6 +156,7 @@ struct Preferences: Codable, Equatable {
         accountOrder = try container.decodeIfPresent([String].self, forKey: .accountOrder) ?? []
         hiddenAccountIDs = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAccountIDs) ?? []
         notificationLimitSelections = try container.decodeIfPresent([String: [LimitSelection]].self, forKey: .notificationLimitSelections) ?? [:]
+        defaultProfileDisconnected = try container.decodeIfPresent(Bool.self, forKey: .defaultProfileDisconnected) ?? false
     }
 }
 
@@ -214,17 +216,44 @@ extension CodexFailure {
     }
 }
 
+struct RefreshActionResult {
+    let succeeded: Int
+    let failed: Int
+    let skipped: Int
+    let interrupted: Bool
+    let finishedAt: Date
+    var needsAttention: Bool { failed > 0 || skipped > 0 || interrupted }
+    var message: String {
+        if interrupted { return "갱신 중단됨" }
+        if failed > 0 { return succeeded > 0 ? "\(succeeded)개 완료 · \(failed)개 실패" : "갱신 실패 · 진단 확인" }
+        if skipped > 0 { return "\(succeeded)개 완료 · \(skipped)개 대기" }
+        return "갱신 완료"
+    }
+}
+
+struct RefreshPresentation {
+    let title: String
+    let symbol: String
+    let needsAttention: Bool
+}
+
 @MainActor
 final class UsageStore: ObservableObject {
     @Published private(set) var preferences: Preferences {
         didSet { persist() }
     }
     @Published private(set) var isRefreshing = false
+    @Published private(set) var refreshActionResult: RefreshActionResult?
+    private var manualRefreshPending: Set<String> = []
+    private var manualRefreshSucceeded = 0
+    private var manualRefreshFailed = 0
+    private var manualRefreshSkipped = 0
     @Published private(set) var lastDemoRefresh: Date?
     @Published private(set) var accounts: [UsageAccount]
     @Published private(set) var statusMessage = "샘플 데이터 · 실제 계정 미연결"
     @Published private(set) var lastUpdated: Date?
     private let configuration: CodexConfiguration?
+    private let discoveryHome: URL
     @Published private(set) var candidates: [ProfileCandidate] = []
     @Published private(set) var accountMessage: String?
     @Published private(set) var appearanceAccountID: String?
@@ -248,7 +277,8 @@ final class UsageStore: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private static let preferencesKey = "preferences.v1"
 
-    init(defaults: UserDefaults, now: Date = Date(), configuration: CodexConfiguration? = nil) {
+    init(defaults: UserDefaults, now: Date = Date(), configuration: CodexConfiguration? = nil, discoveryHome: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        self.discoveryHome = discoveryHome
         self.defaults = defaults
         self.configuration = configuration
         let demoAccounts = [
@@ -299,9 +329,11 @@ final class UsageStore: ObservableObject {
         }
         preferences = restored
         if let configuration {
-            let primary = ProfileRuntime(id: "default", configuration: configuration, expectedID: nil)
-            runtimes[primary.id] = primary
-            profileOrder = [primary.id]
+            if !restored.defaultProfileDisconnected {
+                let primary = ProfileRuntime(id: "default", configuration: configuration, expectedID: nil)
+                runtimes[primary.id] = primary
+                profileOrder = [primary.id]
+            }
             for profile in restored.profiles {
                 guard profile.id != "default", runtimes[profile.id] == nil else { continue }
                 runtimes[profile.id] = ProfileRuntime(id: profile.id, configuration: profile.configuration(using: configuration), expectedID: profile.expectedAccountID)
@@ -322,7 +354,8 @@ final class UsageStore: ObservableObject {
             var seen = Set<String>()
             visible = profileOrder.enumerated().compactMap { index, profileID in
                 guard let runtime = runtimes[profileID] else { return nil }
-                let account = runtime.account ?? UsageAccount(id: runtime.expectedID ?? "pending:\(profileID)",
+                let pendingID = runtime.expectedID ?? (try? CredentialBinding.read(home: runtime.configuration.home))?.accountID ?? "pending:\(profileID)"
+                let account = runtime.account ?? UsageAccount(id: pendingID,
                     defaultName: "계정 \(index + 1)", symbol: "person", limits: [])
                 return seen.insert(account.id).inserted ? account : nil
             }
@@ -340,7 +373,7 @@ final class UsageStore: ObservableObject {
     }
     func isMenuBarVisible(_ id: String) -> Bool { !preferences.hiddenAccountIDs.contains(id) }
     func setMenuBarVisible(_ visible: Bool, for id: String) {
-        guard accounts.contains(where: { $0.id == id }) else { return }
+        guard connectedAccounts.contains(where: { $0.accountID == id }), id.hasPrefix("codex:") || id.hasPrefix("demo-") else { return }
         if visible { preferences.hiddenAccountIDs.remove(id) }
         else { preferences.hiddenAccountIDs.insert(id) }
     }
@@ -492,11 +525,62 @@ final class UsageStore: ObservableObject {
                 guard let self, generation == demoGeneration else { return }
                 lastDemoRefresh = Date()
                 isRefreshing = false
+                finishManualAttempt("demo", succeeded: true)
             }
             return
         }
         for id in profileOrder { enqueue(id) }
         pump()
+    }
+    func refreshManually() {
+        guard !isRefreshing, canRefresh else { return }
+        refreshActionResult = nil
+        manualRefreshSucceeded = 0
+        manualRefreshFailed = 0
+        if isDemo {
+            manualRefreshSkipped = 0
+            manualRefreshPending = ["demo"]
+        } else {
+            manualRefreshPending = Set(profileOrder.filter { canRetryConnection($0) })
+            manualRefreshSkipped = profileOrder.count - manualRefreshPending.count
+        }
+        refresh()
+    }
+    private func finishManualAttempt(_ id: String, succeeded: Bool) {
+        guard manualRefreshPending.remove(id) != nil else { return }
+        if succeeded { manualRefreshSucceeded += 1 } else { manualRefreshFailed += 1 }
+        guard manualRefreshPending.isEmpty else { return }
+        refreshActionResult = RefreshActionResult(succeeded: manualRefreshSucceeded, failed: manualRefreshFailed,
+            skipped: manualRefreshSkipped, interrupted: false, finishedAt: Date())
+    }
+    func refreshHelp(now: Date = Date()) -> String {
+        if suspended { return "갱신 일시 정지 중입니다. Mac이 깨어나면 다시 확인합니다." }
+        if isRefreshing { return "갱신 중입니다. 완료될 때까지 기다려주세요." }
+        if isDemo { return "샘플 데이터를 다시 읽습니다. 실제 계정은 조회하지 않습니다." }
+        if profileOrder.isEmpty { return "먼저 계정 관리에서 계정을 연결해주세요." }
+        if canRefresh { return "연결된 계정의 사용량을 지금 확인합니다. 조회 제한을 받은 계정은 기다립니다." }
+        if let retry = profileOrder.compactMap({ runtimes[$0]?.blockedUntil }).filter({ $0 > now }).min() {
+            return "조회 제한 대기 중 · 약 \(max(1, Int(ceil(retry.timeIntervalSince(now)))))초 후 다시 시도할 수 있습니다."
+        }
+        return "지금은 갱신할 수 없습니다. 연결 상태 진단을 확인해주세요."
+    }
+    func refreshPresentation(now: Date = Date()) -> RefreshPresentation {
+        if suspended { return RefreshPresentation(title: "갱신 일시 정지", symbol: "pause.circle", needsAttention: false) }
+        if isRefreshing { return RefreshPresentation(title: "갱신 중…", symbol: "arrow.triangle.2.circlepath", needsAttention: false) }
+        if let result = refreshActionResult, now.timeIntervalSince(result.finishedAt) < 10 {
+            return RefreshPresentation(title: result.message, symbol: result.needsAttention ? "exclamationmark.circle" : "checkmark.circle.fill", needsAttention: result.needsAttention)
+        }
+        if !isDemo && profileOrder.isEmpty { return RefreshPresentation(title: "계정 연결 필요", symbol: "person.badge.plus", needsAttention: true) }
+        if !canRefresh, let retry = profileOrder.compactMap({ runtimes[$0]?.blockedUntil }).filter({ $0 > now }).min() {
+            return RefreshPresentation(title: "\(max(1, Int(ceil(retry.timeIntervalSince(now)))))초 후 재시도", symbol: "clock", needsAttention: true)
+        }
+        if !isDemo && connectionDiagnostics(now: now).contains(where: { $0.phase == .failed || $0.phase == .duplicate || $0.phase == .stale }) {
+            return RefreshPresentation(title: "연결 확인 필요", symbol: "exclamationmark.triangle", needsAttention: true)
+        }
+        if let updated = isDemo ? lastDemoRefresh : lastUpdated {
+            return RefreshPresentation(title: "\(updated.formatted(date: .omitted, time: .shortened)) 갱신", symbol: "checkmark.circle", needsAttention: false)
+        }
+        return RefreshPresentation(title: isDemo ? "예시" : "조회 대기", symbol: isDemo ? "flask" : "clock", needsAttention: false)
     }
     private func enqueue(_ id: String) {
         guard !suspended, let runtime = runtimes[id], active[id] == nil, !queue.contains(id),
@@ -527,7 +611,7 @@ final class UsageStore: ObservableObject {
     private func complete(id: String, generation: Int, result: Result<CodexSnapshot, BoundFailure>) {
         // CodexClient has already reaped its child before releasing this global slot.
         active[id] = nil
-        guard let runtime = runtimes[id] else { pump(); return }
+        guard let runtime = runtimes[id] else { finishManualAttempt(id, succeeded: false); pump(); return }
         guard runtime.generation == generation, !suspended else {
             if !suspended { enqueue(id); pump() }
             else { publish() }
@@ -558,6 +642,7 @@ final class UsageStore: ObservableObject {
             }
         case .failure(let failure): fail(runtime, failure)
         }
+        finishManualAttempt(id, succeeded: runtime.lastFailure == nil && !runtime.duplicateAccount)
         publish()
         if !accounts.contains(where: { $0.id == preferences.selectedAccountID }), let first = accounts.first {
             preferences.selectedAccountID = first.id
@@ -604,7 +689,7 @@ final class UsageStore: ObservableObject {
         let errors = profileOrder.compactMap { runtimes[$0] }.filter { $0.failures > 0 || $0.status.contains("이미 연결") }
         if isRefreshing { statusMessage = "Codex CLI · 계정별 갱신 중…" }
         else if let error = errors.first { statusMessage = error.status }
-        else { statusMessage = "Codex CLI · \(accounts.count)개 계정 조회 완료" }
+        else { statusMessage = accounts.isEmpty ? "연결된 Codex 계정 없음" : "Codex CLI · \(accounts.count)개 계정 조회 완료" }
     }
     func accountStatus(_ id: String) -> String? {
         guard !isDemo else { return nil }
@@ -679,12 +764,13 @@ final class UsageStore: ObservableObject {
     }
     func refreshCandidates() {
         guard let configuration else { return }
-        candidates = ProfileDiscovery.discover(base: configuration)
-        accountMessage = nil
+        candidates = ProfileDiscovery.discover(base: configuration, userHome: discoveryHome)
+        let available = candidates.filter { !isRegistered($0) }.count
+        accountMessage = available == 0 ? "계정 검색 완료 · 추가할 로그인 계정이 없습니다." : "계정 검색 완료 · \(available)개 계정을 추가할 수 있습니다."
     }
     func isRegistered(_ candidate: ProfileCandidate) -> Bool {
-        if let configuration, candidate.home.resolvingSymlinksInPath() == configuration.home.resolvingSymlinksInPath() { return true }
-        if let configuration, let primary = try? CredentialBinding.read(home: configuration.home), primary.accountID == candidate.id { return true }
+        if runtimes["default"] != nil, let configuration, candidate.home.resolvingSymlinksInPath().path == configuration.home.resolvingSymlinksInPath().path { return true }
+        if runtimes["default"] != nil, let configuration, let primary = try? CredentialBinding.read(home: configuration.home), primary.accountID == candidate.id { return true }
         return preferences.profiles.contains { $0.expectedAccountID == candidate.id }
     }
     @discardableResult
@@ -695,6 +781,14 @@ final class UsageStore: ObservableObject {
             return false
         }
         guard !isRegistered(current) else { accountMessage = "이미 연결된 계정입니다"; return false }
+        if current.home.resolvingSymlinksInPath().path == configuration.home.resolvingSymlinksInPath().path {
+            preferences.defaultProfileDisconnected = false
+            runtimes["default"] = ProfileRuntime(id: "default", configuration: configuration, expectedID: nil)
+            profileOrder.insert("default", at: 0)
+            accountMessage = "기본 계정을 다시 연결했습니다"
+            if started { enqueue("default"); pump() } else { publish() }
+            return true
+        }
         let profile = CodexProfile(id: UUID().uuidString, homePath: current.home.path, expectedAccountID: current.id)
         preferences.profiles.append(profile)
         runtimes[profile.id] = ProfileRuntime(id: profile.id, configuration: profile.configuration(using: configuration), expectedID: profile.expectedAccountID)
@@ -711,24 +805,48 @@ final class UsageStore: ObservableObject {
         if !candidates.contains(where: { $0.id == candidate.id }) { candidates.append(candidate) }
         _ = addProfile(candidate)
     }
+    var connectionConfiguration: CodexConfiguration? { configuration }
+    var connectedAccounts: [ConnectedAccount] {
+        if isDemo {
+            return orderedAccounts.map { ConnectedAccount(id: $0.id, accountID: $0.id, name: name(for: $0), email: nil, source: "샘플 계정", status: "연결됨") }
+        }
+        return profileOrder.compactMap { id in
+            guard let runtime = runtimes[id] else { return nil }
+            let binding = try? CredentialBinding.read(home: runtime.configuration.home)
+            let validBinding = binding.flatMap { runtime.expectedID == nil || runtime.expectedID == $0.accountID ? $0 : nil }
+            let identity = runtime.account?.id ?? runtime.expectedID ?? validBinding?.accountID
+            let email = runtime.account?.email ?? validBinding?.email
+            let label = runtime.account.map { name(for: $0) } ?? identity.flatMap { preferences.aliases[$0] } ?? email ?? (id == "default" ? "기본 Codex 계정" : "계정 확인 필요")
+            return ConnectedAccount(id: id, accountID: identity, name: label, email: email,
+                source: id == "default" ? "기본 Codex CLI" : "추가 연결", status: runtime.status)
+        }
+    }
     var registeredProfiles: [CodexProfile] { preferences.profiles }
     func email(for profile: CodexProfile) -> String? {
         runtimes[profile.id]?.account?.email ?? (try? CredentialBinding.read(home: URL(fileURLWithPath: profile.homePath)))?.email
     }
     func profileStatus(_ id: String) -> String { runtimes[id]?.status ?? "연결 대기" }
     func removeProfile(_ id: String) {
-        guard id != "default", let runtime = runtimes.removeValue(forKey: id) else { return }
+        guard let runtime = runtimes.removeValue(forKey: id) else { return }
+        if id == "default" { preferences.defaultProfileDisconnected = true }
         runtime.generation += 1
         runtime.automatic?.cancel()
+        finishManualAttempt(id, succeeded: false)
         active[id]?.cancel()
         queue.removeAll { $0 == id }
         profileOrder.removeAll { $0 == id }
         preferences.profiles.removeAll { $0.id == id }
+        accountMessage = "연결을 해제했습니다. 로그인 정보는 유지됩니다."
         publish()
         if !accounts.contains(where: { $0.id == preferences.selectedAccountID }), let first = accounts.first { preferences.selectedAccountID = first.id }
         pump()
     }
     func pause() {
+        if !manualRefreshPending.isEmpty {
+            manualRefreshPending.removeAll()
+            refreshActionResult = RefreshActionResult(succeeded: manualRefreshSucceeded, failed: manualRefreshFailed,
+                skipped: manualRefreshSkipped, interrupted: true, finishedAt: Date())
+        }
         suspended = true
         demoGeneration += 1
         refreshTask?.cancel()
