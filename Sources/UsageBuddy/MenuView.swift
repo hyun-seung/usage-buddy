@@ -416,20 +416,8 @@ enum SettingsSection: String {
     case general, accounts, display
 }
 
-// Key-path bindings avoid an Intel Swift 6.2/6.3 compiler crash when
-// adapting the enum setters to Binding.init(get:set:).
-private extension UsageStore {
-    var displayModeSelection: DisplayMode {
-        get { preferences.mode }
-        set { setMode(newValue) }
-    }
-
-    var menuBarModeSelection: MenuBarMode {
-        get { preferences.menuBarMode }
-        set { setMenuBarMode(newValue) }
-    }
-}
-
+// Keep explicit setter closures in these bindings. Passing method references
+// directly can crash the Swift 6.2/6.3 compiler on Intel Macs.
 struct SettingsView: View {
     @ObservedObject var store: UsageStore
     @ObservedObject var loginLaunch: LoginLaunchController
@@ -469,7 +457,7 @@ struct SettingsView: View {
                 heading("일반", detail: "앱 실행·알림·사용량 갱신을 관리합니다.")
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        Toggle("로그인 시 자동 실행", isOn: Binding(get: { loginLaunch.isEnabled }, set: loginLaunch.setEnabled))
+                        Toggle("로그인 시 자동 실행", isOn: Binding(get: { loginLaunch.isEnabled }, set: { loginLaunch.setEnabled($0) }))
                             .toggleStyle(.switch).disabled(!loginLaunch.canChange)
                             .accessibilityIdentifier("launch-at-login")
                         Text(loginLaunch.errorMessage ?? loginLaunch.message)
@@ -485,7 +473,7 @@ struct SettingsView: View {
                             Task { await usageNotifications.setEnabled(value) }
                         })).toggleStyle(.switch).disabled(!usageNotifications.canChange || usageNotifications.busy)
                         HStack {
-                            Picker("알림 시점", selection: Binding(get: { usageNotifications.threshold }, set: usageNotifications.setThreshold)) {
+                            Picker("알림 시점", selection: Binding(get: { usageNotifications.threshold }, set: { usageNotifications.setThreshold($0) })) {
                                 ForEach(UsageNotificationController.thresholds, id: \.self) { Text("잔여 \($0)% 이하").tag($0) }
                             }.frame(maxWidth: 270).disabled(!usageNotifications.enabled)
                             Spacer()
@@ -558,7 +546,7 @@ struct SettingsView: View {
             heading("메뉴바 표시", detail: "메뉴바에 보이는 정보와 퍼센트 기준을 설정합니다.")
             VStack(alignment: .leading, spacing: 10) {
                 Text("표시할 계정").font(.headline)
-                Picker("표시할 계정", selection: $store.menuBarModeSelection) {
+                Picker("표시할 계정", selection: Binding(get: { store.preferences.menuBarMode }, set: { store.setMenuBarMode($0) })) {
                     ForEach(MenuBarMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
                 Text("계정별 표시 여부와 순서는 계정 탭에서 변경합니다. 모두 숨겨도 앱 아이콘에서 설정을 열 수 있습니다.")
@@ -566,7 +554,7 @@ struct SettingsView: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
-                Toggle("계정 이름 표시", isOn: Binding(get: { store.preferences.showMenuBarNames }, set: store.setShowMenuBarNames))
+                Toggle("계정 이름 표시", isOn: Binding(get: { store.preferences.showMenuBarNames }, set: { store.setShowMenuBarNames($0) }))
                     .toggleStyle(.switch)
                 Text("끄면 아이콘과 퍼센트만 표시합니다. 계정 탭의 이름과 이메일은 유지됩니다.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -574,7 +562,7 @@ struct SettingsView: View {
             Divider()
             VStack(alignment: .leading, spacing: 10) {
                 Text("퍼센트 기준").font(.headline)
-                Picker("퍼센트 기준", selection: $store.displayModeSelection) {
+                Picker("퍼센트 기준", selection: Binding(get: { store.preferences.mode }, set: { store.setMode($0) })) {
                     ForEach(DisplayMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
                 Text("메뉴바와 상세 화면에 함께 적용합니다. 계정별 한도 구간은 계정 탭에서 선택합니다.")
