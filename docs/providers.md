@@ -56,7 +56,7 @@ CODEX_HOME만 다르면 모든 인증 저장소와 Keychain 항목이 자동으�
 - [CodexBar 조사 기준 커밋](https://github.com/steipete/CodexBar/tree/a26ca57b518667a659d69524c473af2735069612)
 
 두 저장소의 MIT 라이선스를 확인했지만 재사용하지 않기로 결정했습니다.
-UsageBuddy의 자체 배포 라이선스는 별도 미결입니다. 코드 라이선스와 서비스 인증 정책은 별개입니다.
+UsageBuddy 코드는 [MIT 라이선스](../LICENSE)를 따릅니다. 서비스 인증에는 해당 서비스의 정책이 적용됩니다.
 
 ## 확장
 

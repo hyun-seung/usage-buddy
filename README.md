@@ -13,7 +13,7 @@ SwiftUI와 AppKit으로 직접 구현하며, 사용자가 설치한 공식 Codex
 
 <p align="center"><sub>샘플 화면입니다. 계정 이름·숫자·구간은 예시이며 실제로 제공되는 한도 구간을 표시합니다.</sub></p>
 
-**English** · Track Codex limits and reset times across accounts in the macOS menu bar. [Build and contribute](CONTRIBUTING.md#english) · [Report a bug or suggest a feature](https://github.com/hyun-seung/usage-buddy/issues/new/choose) · [Private security reports](SECURITY.md)
+**English** · Track Codex limits and reset times across accounts in the macOS menu bar. [Build and contribute](CONTRIBUTING.md#english) · [Report a bug or suggest a feature](https://github.com/hyun-seung/usage-buddy/issues/new/choose) · [Private security reports](SECURITY.md) · [MIT License](LICENSE)
 
 ## 주요 기능
 
@@ -119,4 +119,4 @@ native CLI의 자동 토큰 갱신까지 금지하는 것은 아니며 다른 �
 
 ## 라이선스
 
-공개 저장소이며 UsageBuddy의 배포 라이선스는 아직 결정하지 않았습니다. CodexBar의 라이브러리·CLI·소스를 가져오지 않고 직접 구현합니다.
+UsageBuddy는 [MIT 라이선스](LICENSE)로 공개합니다. CodexBar의 라이브러리·CLI·소스를 가져오지 않고 직접 구현합니다.

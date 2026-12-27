@@ -4,6 +4,8 @@
 
 메뉴바에서 보이는 문구 수정, 재현 테스트, 기능 제안을 모두 환영합니다. 한국어나 영어로 작성해 주세요. 계정 정보를 공개할 필요가 없습니다.
 
+이 저장소의 코드는 [MIT 라이선스](LICENSE)로 공개합니다. 기여할 권한이 있는 코드와 자료만 보내 주세요.
+
 ## 테스트와 빌드
 
 저장소를 포크하고 내 포크를 복제한 다음 최신 `main`에서 작업 브랜치를 만드세요. **macOS와 Swift 6을 지원하는 Xcode 또는 Command Line Tools**와 모의 CLI를 위한 Python 3이 필요합니다. 저장소 루트에서 실행하세요.
@@ -37,4 +39,4 @@ Fork the repository, clone your fork and branch from the latest `main`. Use macO
 
 Use `.build/UsageBuddy.app/Contents/MacOS/UsageBuddy --preview` for screenshots in a graphical session. Default tests and previews use synthetic data. Normal launches and the two live checks can access real profiles. Leave credentials, account details, real usage, paths and raw CLI output out of public posts.
 
-Edit `Sources/UsageBuddy/`, add a regression case under `Tests/` for fixes and check that `scripts/test.sh` runs it. Open a PR against `hyun-seung/usage-buddy:main` with the user-visible change, related issues, checks and any gaps. English and Korean are welcome.
+Edit `Sources/UsageBuddy/`, add a regression case under `Tests/` for fixes and check that `scripts/test.sh` runs it. Open a PR against `hyun-seung/usage-buddy:main` with the user-visible change, related issues, checks and any gaps. English and Korean are welcome. Please submit only material you can share under the [MIT license](LICENSE).
