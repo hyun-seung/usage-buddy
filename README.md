@@ -13,6 +13,8 @@ SwiftUI와 AppKit으로 직접 구현하며, 사용자가 설치한 공식 Codex
 
 <p align="center"><sub>샘플 화면입니다. 계정 이름·숫자·구간은 예시이며 실제로 제공되는 한도 구간을 표시합니다.</sub></p>
 
+**English** · Track Codex limits and reset times across accounts in the macOS menu bar. [Build and contribute](CONTRIBUTING.md#english) · [Report a bug or suggest a feature](https://github.com/hyun-seung/usage-buddy/issues/new/choose) · [Private security reports](SECURITY.md)
+
 ## 주요 기능
 
 | 기능 | 제공 내용 |
@@ -108,6 +110,12 @@ native CLI의 자동 토큰 갱신까지 금지하는 것은 아니며 다른 �
 | [다음 개선 후보](docs/improvement-review.md) | [초기 Phase 0 계획](docs/phase0-validation-plan.md) |
 
 초기 조사·실험은 [단일 계정 연결 기록](docs/live-codex.md), [오버레이 실험](experiments/overlay-probe/README.md)에 보존합니다.
+
+## 기여 및 보안 제보
+
+[버그 신고 및 기능 제안](https://github.com/hyun-seung/usage-buddy/issues/new/choose) · [기여 안내](CONTRIBUTING.md) · [비공개 보안 제보](SECURITY.md)
+
+공개 자료에는 미리보기 모드의 예시 계정을 사용하세요. 실제 이메일, 사용량, 인증 파일과 CLI 원문은 올리지 마세요.
 
 ## 라이선스
 

@@ -1,0 +1,45 @@
+name: Bug report · 버그 신고
+description: Report an account, menu bar or notification problem. 계정·메뉴바·알림 오류를 알려 주세요.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Public issue · 공개 이슈** — [Report a vulnerability privately · 취약점 비공개 제보](https://github.com/hyun-seung/usage-buddy/security/advisories/new)
+
+        Use fictional examples. Omit tokens, auth files, emails, account IDs, local paths, usage data or raw CLI output.
+        가상 예시를 사용하고 토큰, 인증 파일, 이메일, 계정 ID, 로컬 경로, 실제 사용량과 CLI 원문은 제외해 주세요.
+  - type: input
+    id: environment
+    attributes:
+      label: Versions · 사용 환경
+      description: UsageBuddy version and build, macOS and optional Codex CLI version · 앱 버전과 빌드, macOS, 관련 시 CLI 버전
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · 재현 절차
+      description: Which screen and settings were involved? Can you reproduce it in preview mode? 어떤 화면과 설정에서 발생하나요? 미리보기에서도 재현되나요?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result · 예상 결과
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result · 실제 결과
+      description: Describe what appeared and when, using made-up values. 어떤 시점에 무엇이 표시됐는지 가상 수치로 설명해 주세요.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy · 공개 범위 확인
+      options:
+        - label: I removed secrets and private data from the text and attachments. / 본문과 첨부 자료에서 민감한 정보를 제거했습니다.
+          required: true

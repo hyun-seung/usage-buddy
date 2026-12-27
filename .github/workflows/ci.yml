@@ -1,0 +1,29 @@
+name: UsageBuddy CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: usage-buddy-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the Swift toolchain
+        run: xcrun swiftc --version
+      - name: Run synthetic tests
+        run: sh scripts/test.sh
+      - name: Build the local app bundle
+        run: sh scripts/build-app.sh
