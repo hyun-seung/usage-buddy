@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var freshnessTimer: Timer?
     var smokeFailed = false
     var smokeOpened = false
+    private var smokeWidth: CGFloat?
     private var testSuite: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -102,6 +103,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // @Published sends before the stored value changes; update on the next main run-loop turn.
             Task { @MainActor [weak self] in self?.updateStatus() }
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
         updateStatus()
         if !isSmoke && !isPreview {
             let center = NSWorkspace.shared.notificationCenter
@@ -158,6 +161,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    @objc private func screenChanged(_ notification: Notification) {
+        updateStatus()
+    }
+
     func updateStatus() {
         if statusItem == nil {
             statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -166,46 +173,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard let button = statusItem.button else { return }
         let summaries = store.menuBarSummaries
-        let title = NSMutableAttributedString()
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor.labelColor
-        ]
-        for (index, summary) in summaries.enumerated() {
-            if index > 0 { title.append(NSAttributedString(string: "  ·  ", attributes: attributes)) }
-            let attachment = NSTextAttachment()
-            attachment.image = summary.color.symbolImage(summary.symbol)
-            attachment.bounds = NSRect(x: 0, y: -2, width: 13, height: 13)
-            title.append(NSAttributedString(attachment: attachment))
-            let label = store.preferences.showMenuBarNames ? " \(summary.name) \(summary.valueText)" : " \(summary.valueText)"
-            title.append(NSAttributedString(string: label, attributes: attributes))
-            if summary.warning != nil {
-                let warning = NSTextAttachment()
-                warning.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(hierarchicalColor: .labelColor))
-                warning.bounds = NSRect(x: 0, y: -1, width: 10, height: 10)
-                title.append(NSAttributedString(string: " ", attributes: attributes))
-                title.append(NSAttributedString(attachment: warning))
-            }
-        }
-        if summaries.isEmpty {
-            let attachment = NSTextAttachment()
-            attachment.image = NSImage(systemSymbolName: "chart.bar.xaxis", accessibilityDescription: nil)
-            attachment.bounds = NSRect(x: 0, y: -2, width: 14, height: 14)
-            title.append(NSAttributedString(attachment: attachment))
-        }
-        if store.isDemo { title.append(NSAttributedString(string: " · 예시", attributes: attributes)) }
+        let window = button.window
+        let screen = window?.screen ?? NSScreen.main
+        let limit = smokeWidth ?? MenuBarTitle.widthLimit(screenWidth: screen?.frame.width ?? 1440,
+            topRight: screen?.auxiliaryTopRightArea ?? .zero,
+            buttonRight: window?.isVisible == true ? window?.frame.maxX : nil)
         button.image = nil
-        button.attributedTitle = title
-        let details = summaries.map { summary in
-            let account = store.accounts.first(where: { $0.id == summary.id })
-            var name = account.map { store.name(for: $0) } ?? summary.name
-            if let email = account?.email, name != email { name += " <\(email)>" }
-            let plan = !store.isDemo ? " · \(account?.planTitle ?? "플랜 미확인")" : ""
-            let health = summary.warning.map { " · ⚠ " + $0 } ?? ""
-            return "\(name)\(plan) · \(summary.color.title) · \(summary.limitLabel) · \(store.preferences.mode.shortTitle) \(summary.valueText)\(health)"
-        }.joined(separator: "\n")
-        let identification = summaries.isEmpty ? "메뉴바 표시 계정 없음 · 클릭해 설정에서 다시 표시" : details
+        button.attributedTitle = MenuBarTitle.make(summaries, showNames: store.preferences.showMenuBarNames,
+            isDemo: store.isDemo, maxWidth: limit)
+        let identification = store.menuBarDescription(for: summaries)
         button.toolTip = "UsageBuddy\n\(identification)\n\(store.statusMessage)"
         button.setAccessibilityLabel("UsageBuddy, \(identification)")
     }
@@ -291,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSImage(systemSymbolName: $0.rawValue, accessibilityDescription: nil) != nil
         }, "system-icon-availability")
         check(smokeOpened, "popover-opened")
+        smokeWidth = 360
         store.setMode(.used)
         updateStatus()
         check(statusItem.button?.title.contains("32%") == true, "used-summary")
@@ -301,6 +278,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatus()
         check(statusItem.button?.title.contains("76%") == true, "second-account-summary")
         check(store.menuBarSummaries.count == 2 && statusItem.button?.title.contains("32%") == true, "all-account-values")
+        smokeWidth = 110
+        updateStatus()
+        check(statusItem.button?.title.contains("32%") == true && statusItem.button?.title.contains("+1") == true, "narrow-menu-count")
+        check(statusItem.button?.toolTip?.contains("76%") == true && store.preferences.showMenuBarNames, "folded-account-details")
+        smokeWidth = 360
+        updateStatus()
+        check(statusItem.button?.title.contains("76%") == true && statusItem.button?.title.contains("+1") == false, "wide-menu-restored")
         store.setMenuBarMode(.selected)
         updateStatus()
         check(store.menuBarSummaries.count == 1 && statusItem.button?.title.contains("76%") == true && statusItem.button?.title.contains("32%") == false, "selected-only-mode")
@@ -318,7 +302,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatus()
         check(store.menuBarSummaries.allSatisfy { statusItem.button?.title.contains($0.name) == false }, "menu-names-hidden")
         check(statusItem.button?.title.contains("32%") == true && statusItem.button?.title.contains("76%") == true, "hidden-names-keep-values")
-        check(statusItem.button?.toolTip?.contains("디자인 작업") == true, "hidden-names-keep-identification")
+        smokeWidth = 110
+        updateStatus()
+        let tooltip = statusItem.button?.toolTip ?? ""
+        let accessibility = statusItem.button?.accessibilityLabel() ?? ""
+        for description in [tooltip, accessibility] {
+            check(!description.contains("디자인 작업") && !description.contains("개인 계정") &&
+                  description.contains("계정 2 · 별") && description.contains("주황") && description.contains("76%"),
+                  "hidden-folded-account-description")
+        }
+        smokeWidth = 360
         let restored = UsageStore(defaults: defaults)
         check(restored.preferences.mode == .used && restored.name(for: restored.selectedAccount) == "디자인 작업", "preferences-reload")
         check(restored.icon(for: restored.selectedAccount) == "star", "icon-reload")
@@ -335,6 +328,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.setShowMenuBarNames(true)
         updateStatus()
         check(store.menuBarSummaries.allSatisfy { statusItem.button?.title.contains($0.name) == true }, "menu-names-restored")
+        check(statusItem.button?.toolTip?.contains("디자인 작업") == true &&
+              statusItem.button?.accessibilityLabel()?.contains("디자인 작업") == true, "menu-details-restored")
         store.moveAccount("demo-work", by: -1)
         updateStatus()
         check(store.menuBarSummaries.map(\.id) == ["demo-work", "demo-personal"], "reordered-summaries")
@@ -394,6 +389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         previewTimer?.invalidate()
         freshnessTimer?.invalidate()
         observer?.cancel()
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
         activationObserver = nil
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }

@@ -116,7 +116,7 @@ struct ProtocolChecks {
             try metrics.path.write(to: home.appendingPathComponent("metrics-path"), atomically: true, encoding: .utf8)
             configs.append(CodexConfiguration(executable: executable, home: home, timeout: 3))
         }
-        let store = UsageStore(defaults: defaults, configuration: configs[0])
+        var store = UsageStore(defaults: defaults, configuration: configs[0])
         defer { store.stop() }
         let candidates = try configs.map { try ProfileDiscovery.candidate(home: $0.home, source: "Fixture") }
         guard !store.addProfile(candidates[0]), store.addProfile(candidates[1]), store.addProfile(candidates[2]),
@@ -136,8 +136,37 @@ struct ProtocolChecks {
         guard let peak = state["max"] as? Int, (1...2).contains(peak) else { throw CodexFailure.invalidResponse }
         guard let stored = defaults.data(forKey: "preferences.v1"),
               !String(decoding: stored, as: UTF8.self).contains("example.test") else { throw CodexFailure.invalidResponse }
+        // With two RPC slots, the third account cannot finish first on relaunch.
+        let selectedID = candidates[2].id
+        store.setMenuBarMode(.selected)
+        store.select(selectedID)
+        await store.shutdown()
+        store = UsageStore(defaults: defaults, configuration: configs[0])
+        store.start()
+        try await settle()
+        guard store.accounts.count == 3, store.preferences.selectedAccountID == selectedID,
+              store.menuBarSummaries.map(\.id) == [selectedID] else {
+            print("FAIL: restart replaced the queued selection")
+            throw CodexFailure.invalidResponse
+        }
+        store.setMenuBarMode(.all)
         let account = store.accounts.first(where: { $0.id == candidates[1].id })!
         guard store.rename(account.id, to: "팀 계정"), store.accounts.first(where: { $0.id == account.id })?.email == account.email else { throw CodexFailure.invalidResponse }
+        let named = store.menuBarDescription(for: store.menuBarSummaries)
+        guard named.contains("팀 계정"), named.contains("fixture0@example.test"), !named.contains("fixture1@example.test") else {
+            throw CodexFailure.invalidResponse
+        }
+        store.setShowMenuBarNames(false)
+        let privateSummaries = store.menuBarSummaries
+        let privateDetails = store.menuBarDescription(for: privateSummaries)
+        guard privateSummaries.map(\.name) == ["계정 1", "계정 2", "계정 3"],
+              !privateDetails.contains("fixture"), !privateDetails.contains("@"), !privateDetails.contains("팀 계정"),
+              privateDetails.contains("계정 3"), privateDetails.contains("75%"),
+              store.name(for: account) == "팀 계정", account.email == "fixture1@example.test" else {
+            throw CodexFailure.invalidResponse
+        }
+        store.setShowMenuBarNames(true)
+        print("PASS: menu bar hides emails and aliases while preserving account details")
         let previous = store.accounts.map(\.id)
         store.setMenuBarVisible(false, for: account.id)
         try "broken".write(to: configs[1].home.appendingPathComponent("scenario"), atomically: true, encoding: .utf8)
@@ -157,12 +186,34 @@ struct ProtocolChecks {
         store.removeProfile(remove.id)
         try await settle()
         guard !store.accounts.contains(where: { $0.id == candidates[2].id }), store.registeredProfiles.count == 1 else { throw CodexFailure.invalidResponse }
+        guard store.preferences.selectedAccountID == candidates[0].id else { throw CodexFailure.invalidResponse }
         guard store.appearanceAccountID == nil,
               store.accounts.allSatisfy({ store.color(for: $0.id) == retainedColors[$0.id] }) else { throw CodexFailure.invalidResponse }
         await store.shutdown()
         let restored = UsageStore(defaults: defaults, configuration: configs[0])
         guard restored.registeredProfiles.count == 1, restored.preferences.aliases[account.id] == "팀 계정" else { throw CodexFailure.invalidResponse }
         guard restored.color(for: account.id) == retainedColors[account.id] else { throw CodexFailure.invalidResponse }
+        // A failed first lookup must not switch the selection to the healthy account.
+        try "success".write(to: configs[1].home.appendingPathComponent("scenario"), atomically: true, encoding: .utf8)
+        store = restored
+        store.setMenuBarMode(.selected)
+        for index in [0, 1] {
+            let target = candidates[index].id
+            if index == 1 { store.select(target) }
+            guard store.preferences.selectedAccountID == target else { throw CodexFailure.invalidResponse }
+            await store.shutdown()
+            try "broken".write(to: configs[index].home.appendingPathComponent("scenario"), atomically: true, encoding: .utf8)
+            store = UsageStore(defaults: defaults, configuration: configs[0])
+            store.start()
+            try await settle()
+            guard store.accounts.count == 1, store.preferences.selectedAccountID == target,
+                  store.menuBarSummaries.map(\.id) == [target], store.menuBarSummaries.first?.percent == nil else {
+                print("FAIL: unavailable selection replaced by another account")
+                throw CodexFailure.invalidResponse
+            }
+            try "success".write(to: configs[index].home.appendingPathComponent("scenario"), atomically: true, encoding: .utf8)
+        }
+        print("PASS: selected account survives queued startup and failed default or additional lookup")
         print("PASS: three profiles, max concurrency 2, duplicate rejection, email defaults, alias/email separation, failure isolation, in-flight removal, registry reload")
     }
 

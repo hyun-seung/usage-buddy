@@ -543,7 +543,7 @@ struct SettingsView: View {
 
     private var displaySettings: some View {
         VStack(alignment: .leading, spacing: 24) {
-            heading("메뉴바 표시", detail: "메뉴바에 보이는 정보와 퍼센트 기준을 설정합니다.")
+            heading("메뉴바 표시", detail: "공간이 좁으면 이름부터 생략하고 나머지 계정 수를 +숫자로 표시합니다.")
             VStack(alignment: .leading, spacing: 10) {
                 Text("표시할 계정").font(.headline)
                 Picker("표시할 계정", selection: Binding(get: { store.preferences.menuBarMode }, set: { store.setMenuBarMode($0) })) {
@@ -556,7 +556,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle("계정 이름 표시", isOn: Binding(get: { store.preferences.showMenuBarNames }, set: { store.setShowMenuBarNames($0) }))
                     .toggleStyle(.switch)
-                Text("끄면 아이콘과 퍼센트만 표시합니다. 계정 탭의 이름과 이메일은 유지됩니다.")
+                Text("끄면 메뉴바와 툴팁, 음성 안내에서 이름과 이메일을 숨깁니다. 클릭 메뉴와 설정에서는 계속 확인할 수 있습니다.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Divider()

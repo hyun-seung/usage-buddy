@@ -29,3 +29,6 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cach
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
  Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Tests/RefreshFeedbackMain.swift -o .build/refresh-feedback-tests
 .build/refresh-feedback-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/AccountAppearance.swift Sources/UsageBuddy/MenuBarTitle.swift Tests/MenuBarTitleMain.swift -o .build/menu-bar-title-tests
+.build/menu-bar-title-tests

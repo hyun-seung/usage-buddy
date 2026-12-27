@@ -28,6 +28,7 @@ CodexBar, Paseo, Node.js, 외부 Swift 패키지를 필수 의존성으로 추�
 | `UsageNotifications.swift` | 권한·부족/초기화 판정·중복 기록·OS 로컬 알림 |
 | `LoginLaunch.swift` | SMAppService와 로그인 시 자동 실행 상태 |
 | `AccountAppearance.swift` | 계정별 아이콘·색상 렌더링 |
+| `MenuBarTitle.swift` | 화면별 너비 계산, 메뉴바 문자열 실측, 계정 자동 축약과 경고 표시 |
 | `Tests/` | 모델·합성 RPC·fake OS 서비스 검사, 별도 실계정 검사 진입점 |
 
 Provider 경계는 유지하되 Codex 하나를 위해 플러그인 로더·서비스 레지스트리·별도 서버를 만들지 않습니다.

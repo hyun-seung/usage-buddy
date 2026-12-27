@@ -16,7 +16,7 @@ fi
 mkdir -p "$app_dir/Contents/MacOS" "$PWD/.build/module-cache"
 xcrun swiftc -swift-version 6 -warnings-as-errors \
   -module-cache-path "$PWD/.build/module-cache" \
-  Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/LoginLaunch.swift Sources/UsageBuddy/UsageNotifications.swift Sources/UsageBuddy/AccountAppearance.swift Sources/UsageBuddy/MenuView.swift Sources/UsageBuddy/AccountManagerView.swift Sources/UsageBuddy/AccountLogin.swift Sources/UsageBuddy/ConnectionDiagnosticsView.swift Sources/UsageBuddy/main.swift \
+  Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/LoginLaunch.swift Sources/UsageBuddy/UsageNotifications.swift Sources/UsageBuddy/AccountAppearance.swift Sources/UsageBuddy/MenuBarTitle.swift Sources/UsageBuddy/MenuView.swift Sources/UsageBuddy/AccountManagerView.swift Sources/UsageBuddy/AccountLogin.swift Sources/UsageBuddy/ConnectionDiagnosticsView.swift Sources/UsageBuddy/main.swift \
   -o "$app_dir/Contents/MacOS/UsageBuddy"
 cat > "$app_dir/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

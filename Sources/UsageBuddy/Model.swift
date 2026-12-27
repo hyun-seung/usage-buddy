@@ -419,7 +419,8 @@ final class UsageStore: ObservableObject {
         if preferences.menuBarMode == .selected {
             visible = visible.first(where: { $0.id == preferences.selectedAccountID }).map { [$0] } ?? []
         }
-        let labels = visible.map { account -> String in
+        let labels = visible.enumerated().map { index, account -> String in
+            if !preferences.showMenuBarNames { return "계정 \(index + 1)" }
             let full = name(for: account)
             let label = preferences.aliases[account.id] == nil && account.email != nil
                 ? String(full.split(separator: "@", maxSplits: 1).first ?? Substring(full)) : full
@@ -447,6 +448,22 @@ final class UsageStore: ObservableObject {
                                   percent: preferences.mode.percent(used: limit?.usedPercent), color: color(for: account.id),
                                   limitLabel: limit?.selectionTitle ?? "구간 미제공", warning: warning)
         }
+    }
+    func menuBarDescription(for summaries: [MenuBarSummary]) -> String {
+        guard !summaries.isEmpty else { return "메뉴바 표시 계정 없음 · 클릭해 설정에서 다시 표시" }
+        return summaries.map { summary in
+            let account = accounts.first(where: { $0.id == summary.id })
+            let label: String
+            if preferences.showMenuBarNames {
+                label = account.map { name(for: $0) } ?? summary.name
+            } else {
+                let icon = AccountIcon(rawValue: summary.symbol)?.title ?? "아이콘"
+                label = "\(summary.name) · \(icon)"
+            }
+            let plan = isDemo ? "" : " · \(account?.planTitle ?? "플랜 미확인")"
+            let health = summary.warning.map { " · ⚠ " + $0 } ?? ""
+            return "\(label)\(plan) · \(summary.color.title) · \(summary.limitLabel) · \(preferences.mode.shortTitle) \(summary.valueText)\(health)"
+        }.joined(separator: "\n")
     }
     func menuBarLimit(for account: UsageAccount) -> UsageLimit? {
         if let selected = preferences.limitSelections[account.id] { return account.limits.first(where: selected.matches) }
@@ -644,9 +661,6 @@ final class UsageStore: ObservableObject {
         }
         finishManualAttempt(id, succeeded: runtime.lastFailure == nil && !runtime.duplicateAccount)
         publish()
-        if !accounts.contains(where: { $0.id == preferences.selectedAccountID }), let first = accounts.first {
-            preferences.selectedAccountID = first.id
-        }
         pump()
     }
     private func fail(_ runtime: ProfileRuntime, _ failure: BoundFailure) {
@@ -681,6 +695,7 @@ final class UsageStore: ObservableObject {
         guard !isDemo else { return }
         var seen = Set<String>()
         accounts = profileOrder.compactMap { runtimes[$0]?.account }.filter { seen.insert($0.id).inserted }
+        reconcileSelectedAccount()
         if let appearanceAccountID, !accounts.contains(where: { $0.id == appearanceAccountID }) { self.appearanceAccountID = nil }
         // Remember automatic colors by identity so removing another profile does not change them.
         for account in accounts where preferences.iconColors[account.id] == nil { resetColor(for: account.id) }
@@ -690,6 +705,20 @@ final class UsageStore: ObservableObject {
         if isRefreshing { statusMessage = "Codex CLI · 계정별 갱신 중…" }
         else if let error = errors.first { statusMessage = error.status }
         else { statusMessage = accounts.isEmpty ? "연결된 Codex 계정 없음" : "Codex CLI · \(accounts.count)개 계정 조회 완료" }
+    }
+    private func reconcileSelectedAccount() {
+        let selected = preferences.selectedAccountID
+        guard let first = accounts.first, !accounts.contains(where: { $0.id == selected }) else { return }
+        // A connected profile can be queued or unavailable without a snapshot.
+        if selected.hasPrefix("codex:") {
+            if preferences.profiles.contains(where: { $0.expectedAccountID == selected }) { return }
+            // The default CLI profile has no stored identity. Wait until it is known.
+            if let primary = runtimes["default"], primary.account == nil, !primary.duplicateAccount {
+                guard let binding = try? CredentialBinding.read(home: primary.configuration.home),
+                      binding.accountID != selected else { return }
+            }
+        }
+        preferences.selectedAccountID = first.id
     }
     func accountStatus(_ id: String) -> String? {
         guard !isDemo else { return nil }
@@ -838,7 +867,6 @@ final class UsageStore: ObservableObject {
         preferences.profiles.removeAll { $0.id == id }
         accountMessage = "연결을 해제했습니다. 로그인 정보는 유지됩니다."
         publish()
-        if !accounts.contains(where: { $0.id == preferences.selectedAccountID }), let first = accounts.first { preferences.selectedAccountID = first.id }
         pump()
     }
     func pause() {
