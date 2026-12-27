@@ -25,7 +25,11 @@ jobs:
           persist-credentials: false
       - name: Show the Swift toolchain
         run: xcrun swiftc --version
-      - name: Run synthetic tests
-        run: sh scripts/test.sh
       - name: Build the local app bundle
         run: sh scripts/build-app.sh
+      # The fake CLI inherits no DEVELOPER_DIR. Start its system Python
+      # outside the short RPC deadline on a fresh runner.
+      - name: Check the mock CLI's Python environment
+        run: env -u DEVELOPER_DIR /usr/bin/python3 -c 'import base64, fcntl, json, pathlib, signal, sys; print(sys.version)'
+      - name: Run synthetic tests
+        run: sh scripts/test.sh
