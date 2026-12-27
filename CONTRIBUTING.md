@@ -8,7 +8,7 @@
 
 ## 테스트와 빌드
 
-저장소를 포크하고 내 포크를 복제한 다음 최신 `main`에서 작업 브랜치를 만드세요. **macOS와 Swift 6을 지원하는 Xcode 또는 Command Line Tools**와 모의 CLI를 위한 Python 3이 필요합니다. 저장소 루트에서 실행하세요.
+저장소를 포크하고 내 포크를 복제한 다음 최신 `main`에서 작업 브랜치를 만드세요. **macOS와 Swift 6을 지원하는 Xcode 또는 Command Line Tools**와 모의 CLI를 위한 Python 3이 필요합니다. Apple Silicon에서 Swift 6.4.2로 빌드를 확인했습니다. CI는 Xcode 27.2를 사용합니다. 저장소 루트에서 실행하세요.
 
 ```sh
 xcrun swiftc --version
@@ -35,7 +35,7 @@ GUI 세션에서 예시 계정으로 화면을 확인하려면 다음 명령을 
 
 [Report a bug or request a feature](https://github.com/hyun-seung/usage-buddy/issues/new/choose) · [Report a vulnerability privately](SECURITY.md)
 
-Fork the repository, clone your fork and branch from the latest `main`. Use macOS with Swift 6 from Xcode or Command Line Tools and Python 3 for the fake CLI. From the project root, run `sh scripts/test.sh`, then `sh scripts/build-app.sh`. Look for `PASS` in the test output and the app path after the build.
+Fork the repository, clone your fork and branch from the latest `main`. Use macOS with Swift 6 from Xcode or Command Line Tools and Python 3 for the fake CLI. The local build was verified with Swift 6.4.2 on Apple Silicon. CI uses Xcode 27.2. From the project root, run `sh scripts/test.sh`, then `sh scripts/build-app.sh`. Look for `PASS` in the test output and the app path after the build.
 
 Use `.build/UsageBuddy.app/Contents/MacOS/UsageBuddy --preview` for screenshots in a graphical session. Default tests and previews use synthetic data. Normal launches and the two live checks can access real profiles. Leave credentials, account details, real usage, paths and raw CLI output out of public posts.
 
