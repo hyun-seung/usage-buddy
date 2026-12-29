@@ -3,15 +3,83 @@ import Foundation
 @MainActor
 final class FakeSelectionNotificationService: UsageNotificationService {
     var sends: [(String, String)] = []
+    var failSend = false
     func permission() async -> UsageNotificationPermission { .allowed }
     func requestPermission() async throws { fatalError("Already authorized fixture must never prompt") }
-    func send(id: String, title: String, body: String) async throws { sends.append((id, body)) }
+    func send(id: String, title: String, body: String) async throws {
+        await Task.yield()
+        if failSend { throw CocoaError(.featureUnsupported) }
+        sends.append((id, body))
+    }
 }
 
 @main
 struct NotificationSelectionTests {
+    enum BurstFailure: Error { case missingPreferences, wrongAlertCountOrContent, childFailed }
+    // Two separate processes exercise the on-disk ledgers across a real process exit.
+    @MainActor
+    static func burst(_ run: UUID, replay: Bool) async throws {
+        let suite = "dev.usagebuddy.notification-burst." + run.uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let service = FakeSelectionNotificationService()
+        let controller = UsageNotificationController(defaults: defaults, service: service)
+        if !replay {
+            await controller.setEnabled(true)
+            await controller.setResetEnabled(true)
+        }
+        guard controller.enabled && controller.resetEnabled else { throw BurstFailure.missingPreferences }
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        func sample(_ baseline: Bool) -> UsageAccount {
+            UsageAccount(id: "codex:burst", defaultName: "샘플", symbol: "person", limits: [
+                UsageLimit(id: "short", label: "단기", usedPercent: baseline ? 60 : 10,
+                           resetsAt: now.addingTimeInterval(baseline ? -10 : 290), windowDurationMins: 5),
+                UsageLimit(id: "week", label: "주간", usedPercent: baseline ? 70 : 95,
+                           resetsAt: now.addingTimeInterval(86400), windowDurationMins: 10080)
+            ])
+        }
+        let before = now.addingTimeInterval(-30)
+        await controller.receive(sample(true), displayName: "샘플", fetchedAt: before, now: before)
+        let current = sample(false)
+        let jobs = (0..<100).map { _ in
+            Task { @MainActor in
+                await controller.receive(current, displayName: "샘플", fetchedAt: now, now: now)
+            }
+        }
+        for job in jobs { await job.value }
+        guard service.sends.count == (replay ? 0 : 1),
+              replay || (service.sends[0].1.contains("초기화") && service.sends[0].1.contains("부족")) else {
+            throw BurstFailure.wrongAlertCountOrContent
+        }
+        defaults.synchronize()
+        print("PASS: 100 concurrent mixed snapshots, replay=\(replay), sent=\(service.sends.count)")
+    }
+
+    static func checkRestart() throws {
+        let run = UUID()
+        let suite = "dev.usagebuddy.notification-burst." + run.uuidString
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        for phase in ["--burst", "--replay"] {
+            let process = Process()
+            process.executableURL = Bundle.main.executableURL!
+            process.arguments = [phase, run.uuidString]
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw BurstFailure.childFailed }
+        }
+    }
+
     @MainActor
     static func main() async throws {
+        let args = CommandLine.arguments
+        if args.count == 3, ["--burst", "--replay"].contains(args[1]), let run = UUID(uuidString: args[2]) {
+            try await burst(run, replay: args[1] == "--replay")
+            return
+        }
+        // Cross-process defaults require a writable macOS preferences domain.
+        if args.count == 2 && args[1] == "--restart-check" {
+            try checkRestart()
+            return
+        }
         var count = 0
         func expect(_ condition: @autoclosure () -> Bool, _ name: String) {
             count += 1
@@ -90,8 +158,57 @@ struct NotificationSelectionTests {
         expect(service.sends.count == 5 && service.sends.last!.0.hasPrefix("usagebuddy-reset-"), "changing one account scope preserves other account reset baseline")
         await controller.receive(account("codex:changed", duration: 60), displayName: "변경", fetchedAt: now, now: now, allowedLimits: weeklyOnly)
         expect(service.sends.count == 5, "changed period does not fall back to another interval")
-        await controller.receive(account("codex:all"), displayName: "전체", fetchedAt: now, now: now)
-        expect(service.sends.count == 7, "default all behavior preserved for older callers")
+        let both = account("codex:all")
+        async let first: Void = controller.receive(both, displayName: "fixture@example.test", fetchedAt: now, now: now)
+        async let second: Void = controller.receive(both, displayName: "fixture@example.test", fetchedAt: now, now: now)
+        _ = await (first, second)
+        expect(service.sends.count == 6, "concurrent low snapshots produce one account notification")
+        let lowBody = service.sends.last!.1
+        expect(lowBody.contains("short") && lowBody.contains("weekly") && !lowBody.contains("@"), "both windows without email")
+        let restarted = UsageNotificationController(defaults: defaults, service: service)
+        await restarted.receive(both, displayName: "전체", fetchedAt: now, now: now)
+        expect(service.sends.count == 6, "both low records persist across restart")
+        let recovered = account("codex:all", used: 4, end: 330)
+        let next = now.addingTimeInterval(31)
+        await restarted.receive(recovered, displayName: "전체", fetchedAt: next, now: next)
+        expect(service.sends.count == 7 && service.sends.last!.1.contains("short") &&
+               service.sends.last!.1.contains("weekly") && service.sends.last!.1.contains("96%"), "grouped recoveries use actual balance")
+        await restarted.receive(recovered, displayName: "전체", fetchedAt: next, now: next)
+        expect(service.sends.count == 7, "each recovery deduplicated")
+
+        let baseline = account("codex:mixed", used: 60)
+        await restarted.receive(baseline, displayName: "혼합", fetchedAt: now, now: now)
+        let mixed = UsageAccount(id: baseline.id, defaultName: "혼합", symbol: "person", limits: [
+            limit("short", used: 10, end: 330), limit("weekly", used: 95, end: 330)
+        ], planType: "pro")
+        service.failSend = true
+        await restarted.receive(mixed, displayName: "혼합", fetchedAt: next, now: next)
+        expect(service.sends.count == 7, "failed batch is not delivered")
+        service.failSend = false
+        let retry = next.addingTimeInterval(1)
+        await restarted.receive(mixed, displayName: "혼합", fetchedAt: retry, now: retry)
+        let mixedBody = service.sends.last!.1
+        expect(service.sends.count == 8 && mixedBody.contains("short 초기화") && mixedBody.contains("90%") &&
+               mixedBody.contains("weekly 부족") && mixedBody.contains("5%"), "retry includes both kinds and percentages")
+        await restarted.receive(mixed, displayName: "혼합", fetchedAt: retry, now: retry)
+        expect(service.sends.count == 8, "mixed notification updates both ledgers")
+        let more = UsageAccount(id: "codex:more", defaultName: "추가", symbol: "star", limits: [
+            limit("one", used: 80, end: 330), limit("two", used: 90, end: 330),
+            limit("three", used: 100, end: 330), limit("four", used: 20, end: 330)
+        ])
+        await restarted.receive(more, displayName: "추가", fetchedAt: retry, now: retry)
+        let summary = service.sends.last!.1
+        expect(service.sends.count == 9 && summary.hasPrefix("추가 · three") && summary.contains("two") &&
+               summary.contains("외 1개") && !summary.contains("one") && !summary.contains("four"), "lowest balances first, eligible overflow only")
+        await restarted.receive(more, displayName: "추가", fetchedAt: retry, now: retry)
+        expect(service.sends.count == 9, "summarized windows also deduplicate")
+        let changed = UsageAccount(id: more.id, defaultName: "추가", symbol: "star", limits: [
+            limit("one", used: 80, end: 330), limit("two", used: 90, end: 330),
+            limit("three", used: 100, end: 330), limit("four", used: 99, end: 330)
+        ])
+        await restarted.receive(changed, displayName: "추가", fetchedAt: retry.addingTimeInterval(1), now: retry.addingTimeInterval(1))
+        expect(service.sends.count == 10 && service.sends.last!.1.contains("four") && !service.sends.last!.1.contains("two"),
+               "a new low in the same account still notifies independently")
         print("PASS: \(count) account notification window checks (synthetic data and fake service only)")
     }
 }

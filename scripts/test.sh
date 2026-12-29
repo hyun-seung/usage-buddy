@@ -9,6 +9,9 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cach
  Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Tests/ProtocolMain.swift -o .build/protocol-tests
 .build/protocol-tests
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
+ Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Tests/CredentialRotationMain.swift -o .build/rotation-tests
+.build/rotation-tests
+xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
  Sources/UsageBuddy/LoginLaunch.swift Tests/LoginLaunchMain.swift -o .build/login-launch-tests
 .build/login-launch-tests
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
@@ -32,3 +35,4 @@ xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cach
 xcrun swiftc -swift-version 6 -warnings-as-errors -parse-as-library -module-cache-path .build/module-cache \
  Sources/UsageBuddy/Profiles.swift Sources/UsageBuddy/Model.swift Sources/UsageBuddy/CodexClient.swift Sources/UsageBuddy/AccountAppearance.swift Sources/UsageBuddy/MenuBarTitle.swift Tests/MenuBarTitleMain.swift -o .build/menu-bar-title-tests
 .build/menu-bar-title-tests
+sh scripts/test-refresh-stability.sh --notifications

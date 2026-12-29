@@ -488,7 +488,7 @@ struct SettingsView: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Text(usageNotifications.message).font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("계정·구간별로 중복을 방지하며 이메일은 표시하지 않습니다. 부족 알림은 초기화 시각이 없어도 한도 회복 후 다시 알립니다.")
+                        Text("한 번에 여러 구간이 해당되면 계정별로 알림을 하나만 보냅니다. 잔여량이 적은 구간부터 표시하며 이메일은 숨깁니다.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 }

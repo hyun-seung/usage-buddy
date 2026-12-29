@@ -158,6 +158,7 @@ final class CodexClient: @unchecked Sendable {
     }
     private func fetchBlocking(_ config: CodexConfiguration) throws -> CodexSnapshot {
         var binding: CredentialBinding?
+        let snapshot: CodexSnapshot
         var stage = "credentials"
         var rpcErrorCode = 0
         do {
@@ -254,16 +255,27 @@ final class CodexClient: @unchecked Sendable {
             guard first.account?.type == last.account?.type, first.account?.email == last.account?.email, before == after,
                   rates.accountId == nil || rates.accountId == before.workspace else { throw CodexFailure.identityChanged }
             try last.validate(binding: after)
-            return CodexSnapshot(email: last.account?.email, accountID: before.accountID, limits: rates.limits(), fetchedAt: Date(), planType: rates.resolvedPlan(accountPlan: last.account?.planType))
+            snapshot = CodexSnapshot(email: last.account?.email, accountID: before.accountID, limits: rates.limits(), fetchedAt: Date(), planType: rates.resolvedPlan(accountPlan: last.account?.planType))
         } catch {
             let reason = isCancelled() ? CodexFailure.cancelled : (error as? CodexFailure ?? (error is DecodingError ? .invalidResponse : .unavailable))
             // Only fixed phase names and numeric codes; never native text, IDs or payloads.
             Logger(subsystem: "dev.usagebuddy.app", category: "collector").error("Fetch failed stage=\(stage, privacy: .public) rpc=\(rpcErrorCode) code=\((error as NSError).code)")
             // Do not retain stale values if credentials became unreadable or switched during an error.
             let current = try? CredentialBinding.read(home: config.home)
+            if reason == .authentication, let binding, let current, current != binding {
+                throw BoundFailure(identity: nil, reason: .identityChanged)
+            }
             let identity = current == binding ? current?.accountID : nil
             throw BoundFailure(identity: identity, reason: reason)
         }
+        // The child can replace its credentials while processing EOF. Recheck after
+        // the deferred teardown has reaped it, comparing identity rather than tokens.
+        guard !isCancelled() else { throw BoundFailure(identity: nil, reason: .cancelled) }
+        guard let finalBinding = try? CredentialBinding.read(home: config.home) else {
+            throw BoundFailure(identity: nil, reason: .authentication)
+        }
+        guard finalBinding == binding else { throw BoundFailure(identity: nil, reason: .identityChanged) }
+        return snapshot
     }
     static func classify(_ error: [String: Any]) -> CodexFailure {
         let message = (error["message"] as? String ?? "").lowercased()

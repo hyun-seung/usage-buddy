@@ -17,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var accountsWindow: NSWindow?
     var diagnosticsWindow: NSWindow?
     var observer: AnyCancellable?
-    var workspaceObservers: [NSObjectProtocol] = []
+    var sleepObserver: WorkspaceSleepObserver?
     var smokeTimer: Timer?
     var previewTimer: Timer?
     var freshnessTimer: Timer?
@@ -107,13 +107,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         updateStatus()
         if !isSmoke && !isPreview {
-            let center = NSWorkspace.shared.notificationCenter
-            workspaceObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.store.pause() }
-            })
-            workspaceObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.store.resume() }
-            })
+            sleepObserver = WorkspaceSleepObserver(
+                willSleep: { [weak self] in self?.store.pause() },
+                didWake: { [weak self] in self?.store.resume() })
             store.start()
             freshnessTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateStatus() }
@@ -376,6 +372,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // A wake during asynchronous shutdown must not start new requests.
+        sleepObserver?.stop()
         store?.pause()
         Task { @MainActor [weak self] in
             await self?.accountLogin?.shutdown()
@@ -392,8 +390,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
         activationObserver = nil
-        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
-        workspaceObservers.removeAll()
+        sleepObserver?.stop()
+        sleepObserver = nil
         accountLogin?.cancel()
         store?.stop()
         popover.performClose(nil)

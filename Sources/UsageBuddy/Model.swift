@@ -433,20 +433,25 @@ final class UsageStore: ObservableObject {
             let label = labels[index]
             let unique = labels.filter { $0 == label }.count > 1 ? "\(label) \(index + 1)" : label
             let limit = menuBarLimit(for: account)
+            // Only the default profile can have a file-derived placeholder ID with no pinned identity.
             let runtime = profileOrder.compactMap { runtimes[$0] }.first { $0.account?.id == account.id || $0.expectedID == account.id || "pending:\($0.id)" == account.id }
+                ?? runtimes["default"].flatMap { $0.account == nil ? $0 : nil }
+            let failureWithoutSnapshot = runtime?.account == nil ? runtime?.lastFailure : nil
             var warning: String?
             if !isDemo {
                 warning = SnapshotHealth.warning(failed: (runtime?.failures ?? 0) > 0,
                     updatedAt: runtime?.updatedAt, resetsAt: limit?.resetsAt, now: now)
             }
-            if limit == nil {
+            if let failureWithoutSnapshot {
+                warning = failureWithoutSnapshot.message
+            } else if limit == nil {
                 warning = preferences.limitSelections[account.id] == nil ? "제공된 한도 구간 없음" : "선택한 구간이 현재 제공되지 않습니다"
             } else if preferences.mode.percent(used: limit?.usedPercent) == nil {
                 warning = "선택한 구간의 사용률 미제공"
             }
             return MenuBarSummary(id: account.id, name: unique, symbol: icon(for: account),
                                   percent: preferences.mode.percent(used: limit?.usedPercent), color: color(for: account.id),
-                                  limitLabel: limit?.selectionTitle ?? "구간 미제공", warning: warning)
+                                  limitLabel: limit?.selectionTitle ?? (failureWithoutSnapshot == nil ? "구간 미제공" : "한도 미확인"), warning: warning)
         }
     }
     func menuBarDescription(for summaries: [MenuBarSummary]) -> String {
@@ -851,9 +856,6 @@ final class UsageStore: ObservableObject {
         }
     }
     var registeredProfiles: [CodexProfile] { preferences.profiles }
-    func email(for profile: CodexProfile) -> String? {
-        runtimes[profile.id]?.account?.email ?? (try? CredentialBinding.read(home: URL(fileURLWithPath: profile.homePath)))?.email
-    }
     func profileStatus(_ id: String) -> String { runtimes[id]?.status ?? "연결 대기" }
     func removeProfile(_ id: String) {
         guard let runtime = runtimes.removeValue(forKey: id) else { return }

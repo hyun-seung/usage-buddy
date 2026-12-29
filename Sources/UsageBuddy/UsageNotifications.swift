@@ -62,6 +62,8 @@ struct UsageNotificationPolicy {
               limit.resetsAt.map({ $0 > now }) ?? true else { return nil }
         let key = Self.key(accountID: accountID, limit: limit)
         let remaining = 100 - used
+        // A response fetched before the alert cannot establish a later recovery.
+        if let previous = records[key], fetchedAt < previous.sentAt { return nil }
         // Without a reset timestamp, rearm only after an observed recovery, with hysteresis.
         if remaining > Double(threshold + 5), limit.resetsAt == nil || records[key]?.cycle == nil {
             records.removeValue(forKey: key)
@@ -70,9 +72,12 @@ struct UsageNotificationPolicy {
         let cycle = limit.resetsAt.flatMap { Int(exactly: $0.timeIntervalSince1970.rounded()) }
         if let previous = records[key] {
             // Missing reset metadata must not turn an already notified window into a new cycle.
-            if cycle == nil || previous.cycle == cycle { return nil }
-            if previous.cycle == nil {
-                guard let cycle, let duration = limit.windowDurationMins,
+            guard let cycle else { return nil }
+            if let last = previous.cycle {
+                // Corrected reset estimates during a live cycle are not new allowances.
+                guard cycle > last, fetchedAt.timeIntervalSince1970 >= Double(last) else { return nil }
+            } else {
+                guard let duration = limit.windowDurationMins,
                       Double(cycle) - Double(duration) * 60 > previous.sentAt.timeIntervalSince1970 else { return nil }
             }
         }
@@ -246,6 +251,20 @@ final class UsageNotificationController: ObservableObject {
             feedback = "테스트 알림을 요청했습니다. 집중 모드·배너 설정에 따라 표시가 달라질 수 있습니다."
         } catch { feedback = "테스트 알림을 보내지 못했습니다. macOS 알림 설정을 확인해주세요." }
     }
+    private struct WindowAlert {
+        let key: String
+        let limit: UsageLimit
+        let remaining: Double
+        let reset: Bool
+        let low: Bool
+
+        var detail: String {
+            let label = limit.label.contains("@") ? "한도" : limit.label
+            let event = reset ? (low ? "초기화 후 부족" : "초기화") : "부족"
+            return "\(label) \(event) · 잔여 \(Int(ceil(remaining)))%"
+        }
+    }
+
     func receive(_ account: UsageAccount, displayName: String, fetchedAt: Date, now: Date = Date(), allowedLimits: [LimitSelection]? = nil) async {
         guard enabled || resetEnabled, let service else { return }
         await refresh()
@@ -256,35 +275,35 @@ final class UsageNotificationController: ObservableObject {
             resetPolicy.clearSession(accountID: account.id)
         }
         scopesByAccount[account.id] = scope
-        let safeName = displayName.contains("@") ? "Codex 계정" : displayName
+        var alerts: [WindowAlert] = []
         for limit in account.limits {
             if let allowedLimits, !allowedLimits.contains(where: { $0.matches(limit) }) { continue }
             let resetKey = resetEnabled ? resetPolicy.observe(accountID: account.id, planType: account.planType,
                 limit: limit, fetchedAt: fetchedAt, now: now) : nil
-            if resetEnabled, let key = resetKey, inFlight.insert("reset:" + key).inserted {
-                defer { inFlight.remove("reset:" + key) }
-                let remaining = max(0, 100 - (limit.usedPercent ?? 0))
-                do {
-                    try await service.send(id: "usagebuddy-reset-" + key, title: "UsageBuddy · 한도 초기화 확인",
-                        body: "\(safeName) · \(limit.label) 새 주기 · 잔여 \(Int(ceil(remaining)))%")
-                    resetPolicy.markSent(key: key, limit: limit, now: now)
-                    // One banner covers recovery and a still-low remaining balance in this same window.
-                    if enabled, let lowKey = policy.candidate(accountID: account.id, limit: limit,
-                        threshold: threshold, fetchedAt: fetchedAt, now: now) {
-                        policy.markSent(key: lowKey, limit: limit, now: now)
-                    }
-                } catch { feedback = "알림을 보내지 못했습니다. macOS 알림 설정을 확인해주세요." }
-            }
-            if resetKey != nil { continue }
-            guard enabled,
-                  let key = policy.candidate(accountID: account.id, limit: limit, threshold: threshold, fetchedAt: fetchedAt, now: now),
-                  inFlight.insert("low:" + key).inserted else { continue }
-            defer { inFlight.remove("low:" + key) }
-            let remaining = max(0, 100 - (limit.usedPercent ?? 0))
+            let lowKey = enabled ? policy.candidate(accountID: account.id, limit: limit,
+                threshold: threshold, fetchedAt: fetchedAt, now: now) : nil
+            // Reserve every eligible window before the first send can suspend.
+            guard let key = resetKey ?? lowKey, let used = limit.usedPercent, inFlight.insert(key).inserted else { continue }
+            alerts.append(WindowAlert(key: key, limit: limit, remaining: 100 - used,
+                                      reset: resetKey != nil, low: lowKey != nil))
+        }
+        if let first = alerts.first {
+            defer { for alert in alerts { inFlight.remove(alert.key) } }
+            let safeName = displayName.contains("@") ? "Codex 계정" : displayName
+            let hasReset = alerts.contains { $0.reset }
+            let hasLow = alerts.contains { $0.low }
+            let title = hasReset ? (hasLow ? "한도 초기화 및 잔여 부족" : "한도 초기화 확인") : "잔여 한도 부족"
+            let singleID = (first.reset ? "usagebuddy-reset-" : "usagebuddy-low-") + first.key
+            let id = alerts.count == 1 ? singleID : "usagebuddy-group-" + UUID().uuidString
+            let details = alerts.sorted { $0.remaining < $1.remaining }.prefix(2).map(\.detail).joined(separator: "\n")
+            let overflow = alerts.count > 2 ? " 외 \(alerts.count - 2)개" : ""
             do {
-                try await service.send(id: "usagebuddy-low-" + key, title: "UsageBuddy · 잔여 한도 부족",
-                                       body: "\(safeName) · \(limit.label) 잔여 \(Int(ceil(remaining)))%")
-                policy.markSent(key: key, limit: limit, now: now)
+                try await service.send(id: id, title: "UsageBuddy · \(title)",
+                    body: "\(safeName) · \(details)\(overflow)")
+                for alert in alerts {
+                    if alert.reset { resetPolicy.markSent(key: alert.key, limit: alert.limit, now: now) }
+                    if alert.low { policy.markSent(key: alert.key, limit: alert.limit, now: now) }
+                }
             } catch { feedback = "알림을 보내지 못했습니다. macOS 알림 설정을 확인해주세요." }
         }
         if let data = try? JSONEncoder().encode(policy.records) { defaults.set(data, forKey: Self.ledgerKey) }
