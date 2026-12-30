@@ -261,7 +261,7 @@ final class UsageNotificationController: ObservableObject {
         var detail: String {
             let label = limit.label.contains("@") ? "한도" : limit.label
             let event = reset ? (low ? "초기화 후 부족" : "초기화") : "부족"
-            return "\(label) \(event) · 잔여 \(Int(ceil(remaining)))%"
+            return "\(label) \(event) · 잔여 \(QuotaPercent.text(remaining))"
         }
     }
 

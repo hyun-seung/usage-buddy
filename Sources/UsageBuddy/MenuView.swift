@@ -104,6 +104,51 @@ struct MenuView: View {
     }
 }
 
+private struct LimitMenu: View {
+    @ObservedObject var store: UsageStore
+    let account: UsageAccount
+    var compact = false
+    private var choice: MenuLimitChoice { store.menuLimitChoice(for: account.id) }
+    private var title: String {
+        let label = store.menuBarLimit(for: account)?.label ?? "선택한 구간 미제공"
+        if compact { return label }
+        switch choice {
+        case .automatic: return "자동"
+        case .lowestRemaining: return "잔여 최소"
+        case .fixed: return label
+        }
+    }
+    var body: some View {
+        Menu {
+            option("자동 (5시간 우선)", .automatic)
+            option("잔여가 가장 적은 구간", .lowestRemaining)
+            Divider()
+            ForEach(account.limits) { limit in
+                let value = QuotaPercent.text(store.preferences.mode.percent(used: limit.usedPercent))
+                option("\(limit.selectionTitle) · \(store.preferences.mode.shortTitle) \(value)", .fixed(limit.selection))
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+            }.foregroundStyle(Color.accentColor)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .frame(maxWidth: compact ? 120 : 180, alignment: compact ? .leading : .trailing)
+        .help("메뉴바 표시 구간 변경 · \(title)")
+        .accessibilityLabel("\(store.name(for: account)) 메뉴바 구간 변경, \(title)")
+        .accessibilityIdentifier("limit-menu")
+    }
+    private func option(_ name: String, _ value: MenuLimitChoice) -> some View {
+        Button {
+            store.setMenuLimit(value, for: account.id)
+        } label: {
+            if choice == value { Label(name, systemImage: "checkmark") }
+            else { Text(name) }
+        }
+    }
+}
+
 private struct CompactAccountView: View {
     @ObservedObject var store: UsageStore
     let account: UsageAccount
@@ -123,14 +168,17 @@ private struct CompactAccountView: View {
                         Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10))
                             .foregroundStyle(.orange).help(warning).accessibilityLabel(warning)
                     }
-                    Text(percent.map { "\(Int($0.rounded()))%" } ?? "—").monospacedDigit().fontWeight(.semibold)
-                        .accessibilityLabel("\(store.preferences.mode.shortTitle) \(percent.map { "\(Int($0.rounded()))퍼센트" } ?? "미제공")")
+                    Text(QuotaPercent.text(percent)).monospacedDigit().fontWeight(.semibold)
+                        .accessibilityLabel("\(store.preferences.mode.shortTitle) \(QuotaPercent.text(percent, spoken: true))")
                 }.font(.system(size: 12))
                 HStack {
-                    Text(limit?.label ?? (account.limits.isEmpty ? "제공된 한도 없음" : "선택한 구간 미제공"))
+                    if account.limits.isEmpty { Text("제공된 한도 없음") }
+                    else { LimitMenu(store: store, account: account, compact: true) }
                     Spacer(minLength: 6)
-                    Text(warning ?? limit.map { LimitView.resetText(for: $0, now: context.date) } ?? "설정에서 구간 확인")
+                    Text(warning ?? limit.map { LimitView.resetText(for: $0, now: context.date) } ?? (account.limits.isEmpty ? "—" : "구간을 다시 선택하세요"))
                         .lineLimit(1).truncationMode(.tail)
+                        .help(limit?.resetHelp(now: context.date) ?? "초기화 시간 미제공")
+                        .accessibilityHint(limit?.resetHelp(now: context.date) ?? "")
                 }.font(.system(size: 10)).foregroundStyle(.secondary)
                 GeometryReader { geometry in
                     Capsule().fill(Color.primary.opacity(0.07))
@@ -253,12 +301,7 @@ struct AccountView: View {
                 HStack {
                     Text("메뉴바 구간").font(.system(size: 10)).foregroundStyle(.secondary)
                     Spacer()
-                    Button {
-                        store.selectLimit(nil, for: account.id)
-                    } label: {
-                        Text(store.preferences.limitSelections[account.id] == nil ? "자동 ✓" : "자동")
-                    }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
-                        .help("실제 제공된 구간 중 5시간, 7일 순으로 자동 선택")
+                    LimitMenu(store: store, account: account).font(.system(size: 11))
                 }
             }
             if store.preferences.limitSelections[account.id] != nil && store.menuBarLimit(for: account) == nil {
@@ -268,7 +311,7 @@ struct AccountView: View {
             ForEach(account.limits) { limit in
                 HStack(alignment: .top, spacing: 9) {
                     Button {
-                        store.selectLimit(limit.id, for: account.id)
+                        store.setMenuLimit(.fixed(limit.selection), for: account.id)
                     } label: {
                         Image(systemName: store.menuBarLimit(for: account)?.id == limit.id ? "largecircle.fill.circle" : "circle")
                             .foregroundStyle(store.menuBarLimit(for: account)?.id == limit.id ? store.color(for: account.id).swiftUIColor : .secondary)
@@ -390,14 +433,16 @@ private struct LimitView: View {
                             .frame(width: geometry.size.width * percent / 100)
                     }
                 }.frame(height: 4).accessibilityHidden(true)
-                Text(percent.map { "\(Int($0.rounded()))%" } ?? "—")
-                    .monospacedDigit().frame(width: 33, alignment: .trailing)
+                Text(QuotaPercent.text(percent))
+                    .monospacedDigit().frame(width: 38, alignment: .trailing)
             }.font(.system(size: 11))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(limit.label), \(mode.shortTitle) \(percent.map { "\(Int($0.rounded()))퍼센트" } ?? "미제공")")
+                .accessibilityLabel("\(limit.label), \(mode.shortTitle) \(QuotaPercent.text(percent, spoken: true))")
             TimelineView(.periodic(from: .now, by: 60)) { context in
                 Text(Self.resetText(for: limit, now: context.date)).font(.system(size: 10)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .trailing)
+                    .help(limit.resetHelp(now: context.date))
+                    .accessibilityHint(limit.resetHelp(now: context.date))
             }
         }
     }

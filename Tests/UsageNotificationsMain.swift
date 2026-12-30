@@ -110,6 +110,13 @@ struct UsageNotificationTests {
         expect(controller.threshold == 10 && UsageNotificationController(defaults: defaults, service: service).threshold == 10, "threshold validates and persists")
         await controller.receive(account("codex:ten", limits: [low]), displayName: "개인", fetchedAt: now, now: now)
         expect(service.sends.count == beforeTest + 1, "lower threshold respected")
+        let tiny = limit(used: 99.6)
+        let summary = MenuBarSummary(id: "tiny", name: "tiny", symbol: "person",
+            percent: DisplayMode.remaining.percent(used: tiny.usedPercent), color: .blue, limitLabel: tiny.label, warning: nil)
+        await controller.receive(account("codex:tiny", limits: [tiny]), displayName: "Fixture", fetchedAt: now, now: now)
+        expect(summary.valueText == "<1%" && service.sends.last?.2.contains("잔여 " + summary.valueText) == true, "menu and alert agree below 1%")
+        await controller.receive(account("codex:above", limits: [limit(used: 89.9)]), displayName: "Fixture", fetchedAt: now, now: now)
+        expect(service.sends.count == beforeTest + 2, "display rounding never triggers a low alert early")
         let preview = UsageNotificationController(defaults: defaults, service: nil)
         await preview.setEnabled(true)
         await preview.test()

@@ -11,6 +11,15 @@ enum DisplayMode: String, Codable, CaseIterable {
     }
 }
 
+enum QuotaPercent {
+    static func text(_ value: Double?, spoken: Bool = false) -> String {
+        guard let value, (0...100).contains(value) else { return spoken ? "미제공" : "—" }
+        if value > 0 && value < 1 { return spoken ? "1퍼센트 미만" : "<1%" }
+        if value > 99 && value < 100 { return spoken ? "99퍼센트 초과" : ">99%" }
+        return String(Int(value.rounded())) + (spoken ? "퍼센트" : "%")
+    }
+}
+
 enum MenuBarMode: String, Codable, CaseIterable {
     case all, selected
     var title: String { self == .all ? "계정별 표시 설정" : "선택한 계정만" }
@@ -24,7 +33,7 @@ struct MenuBarSummary: Identifiable {
     let color: AccountColor
     let limitLabel: String
     let warning: String?
-    var valueText: String { percent.map { "\(Int($0.rounded()))%" } ?? "—" }
+    var valueText: String { QuotaPercent.text(percent) }
 }
 
 struct UsageLimit: Identifiable, Sendable {
@@ -33,6 +42,21 @@ struct UsageLimit: Identifiable, Sendable {
     let usedPercent: Double?
     let resetsAt: Date?
     var windowDurationMins: Int? = nil
+    var selection: LimitSelection { LimitSelection(id: id, windowDurationMins: windowDurationMins) }
+    func resetHelp(now: Date, calendar: Calendar = .autoupdatingCurrent) -> String {
+        guard let reset = resetsAt else { return "초기화 시간 미제공" }
+        let day: String
+        if calendar.isDate(reset, inSameDayAs: now) {
+            day = "오늘"
+        } else if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now),
+                  calendar.isDate(reset, inSameDayAs: tomorrow) {
+            day = "내일"
+        } else {
+            day = reset.formatted(date: .abbreviated, time: .omitted)
+        }
+        let time = reset.formatted(date: .omitted, time: .shortened)
+        return "초기화 예정 · \(day) \(time)" + (reset <= now ? " · 재조회 필요" : "")
+    }
     var selectionTitle: String {
         switch windowDurationMins {
         case 300: "\(label) · 단기"
@@ -46,6 +70,10 @@ struct LimitSelection: Codable, Hashable {
     let id: String
     let windowDurationMins: Int?
     func matches(_ limit: UsageLimit) -> Bool { id == limit.id && windowDurationMins == limit.windowDurationMins }
+}
+
+enum MenuLimitChoice: Hashable {
+    case automatic, lowestRemaining, fixed(LimitSelection)
 }
 
 enum SnapshotHealth {
@@ -133,13 +161,14 @@ struct Preferences: Codable, Equatable {
     var showMenuBarNames = true
     var iconColors: [String: String] = [:]
     var limitSelections: [String: LimitSelection] = [:]
+    var lowestRemainingAccountIDs: Set<String> = []
     var accountOrder: [String] = []
     var hiddenAccountIDs: Set<String> = []
     // Missing account entry means all windows; an explicit empty list mutes this account.
     var notificationLimitSelections: [String: [LimitSelection]] = [:]
     var defaultProfileDisconnected = false
 
-    private enum CodingKeys: String, CodingKey { case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors, limitSelections, accountOrder, hiddenAccountIDs, notificationLimitSelections, defaultProfileDisconnected }
+    private enum CodingKeys: String, CodingKey { case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors, limitSelections, lowestRemainingAccountIDs, accountOrder, hiddenAccountIDs, notificationLimitSelections, defaultProfileDisconnected }
     init() {}
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -153,6 +182,7 @@ struct Preferences: Codable, Equatable {
         showMenuBarNames = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarNames) ?? true
         iconColors = try container.decodeIfPresent([String: String].self, forKey: .iconColors) ?? [:]
         limitSelections = try container.decodeIfPresent([String: LimitSelection].self, forKey: .limitSelections) ?? [:]
+        lowestRemainingAccountIDs = try container.decodeIfPresent(Set<String>.self, forKey: .lowestRemainingAccountIDs) ?? []
         accountOrder = try container.decodeIfPresent([String].self, forKey: .accountOrder) ?? []
         hiddenAccountIDs = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAccountIDs) ?? []
         notificationLimitSelections = try container.decodeIfPresent([String: [LimitSelection]].self, forKey: .notificationLimitSelections) ?? [:]
@@ -309,6 +339,9 @@ final class UsageStore: ObservableObject {
         restored.limitSelections = restored.limitSelections.filter {
             isValidID($0.key) && !$0.value.id.isEmpty && ($0.value.windowDurationMins.map { $0 > 0 } ?? true)
         }
+        restored.lowestRemainingAccountIDs = restored.lowestRemainingAccountIDs.filter {
+            isValidID($0) && restored.limitSelections[$0] == nil
+        }
         restored.notificationLimitSelections = restored.notificationLimitSelections.filter { isValidID($0.key) }.mapValues { selections in
             var seen = Set<LimitSelection>()
             return selections.filter { !$0.id.isEmpty && ($0.windowDurationMins.map { $0 > 0 } ?? true) && seen.insert($0).inserted }
@@ -322,8 +355,18 @@ final class UsageStore: ObservableObject {
         var paths = Set<String>()
         var identities = Set<String>()
         var profileIDs = Set<String>()
+        // Older versions could save two pins for one folder. Only recover an explicitly
+        // registered identity that still matches the folder, never a new login by inference.
+        let groups = Dictionary(grouping: restored.profiles, by: \.homePath)
+        let recovered = groups.compactMapValues { profiles -> String? in
+            guard profiles.count > 1, let path = profiles.first?.homePath, path.hasPrefix("/"),
+                  let binding = try? CredentialBinding.read(home: URL(fileURLWithPath: path)),
+                  profiles.contains(where: { $0.expectedAccountID == binding.accountID }) else { return nil }
+            return binding.accountID
+        }
         restored.profiles = restored.profiles.filter { profile in
             !profile.id.isEmpty && profile.id != "default" && profile.homePath.hasPrefix("/") && profile.expectedAccountID.hasPrefix("codex:")
+                && (recovered[profile.homePath] ?? profile.expectedAccountID) == profile.expectedAccountID
                 && profileIDs.insert(profile.id).inserted
                 && paths.insert(profile.homePath).inserted && identities.insert(profile.expectedAccountID).inserted
         }
@@ -347,7 +390,7 @@ final class UsageStore: ObservableObject {
             ?? UsageAccount(id: "codex-unconnected", defaultName: "Codex 계정", symbol: "person", limits: [])
     }
     var summaryPercent: Double? { preferences.mode.percent(used: menuBarLimit(for: selectedAccount)?.usedPercent) }
-    var summaryText: String { summaryPercent.map { "\(Int($0.rounded()))%" } ?? "—" }
+    var summaryText: String { QuotaPercent.text(summaryPercent) }
     private var displayAccounts: [UsageAccount] {
         var visible = accounts
         if !isDemo {
@@ -470,8 +513,21 @@ final class UsageStore: ObservableObject {
             return "\(label)\(plan) · \(summary.color.title) · \(summary.limitLabel) · \(preferences.mode.shortTitle) \(summary.valueText)\(health)"
         }.joined(separator: "\n")
     }
+    func menuLimitChoice(for id: String) -> MenuLimitChoice {
+        if let fixed = preferences.limitSelections[id] { return .fixed(fixed) }
+        return preferences.lowestRemainingAccountIDs.contains(id) ? .lowestRemaining : .automatic
+    }
     func menuBarLimit(for account: UsageAccount) -> UsageLimit? {
-        if let selected = preferences.limitSelections[account.id] { return account.limits.first(where: selected.matches) }
+        switch menuLimitChoice(for: account.id) {
+        case .fixed(let selected): return account.limits.first(where: selected.matches)
+        case .lowestRemaining:
+            // Compare unrounded values, independently of the displayed mode. Keep response order on ties.
+            return account.limits.compactMap { limit -> (UsageLimit, Double)? in
+                guard let remaining = DisplayMode.remaining.percent(used: limit.usedPercent) else { return nil }
+                return (limit, remaining)
+            }.min { $0.1 < $1.1 }?.0 ?? account.limits.first
+        case .automatic: break
+        }
         // Prefer the main Codex bucket; never fabricate a 5h/7d window from the plan.
         let main = account.limits.filter { $0.id.hasPrefix("codex:") }
         let choices = main.isEmpty ? account.limits : main
@@ -480,11 +536,24 @@ final class UsageStore: ObservableObject {
     }
     @discardableResult
     func selectLimit(_ limitID: String?, for accountID: String) -> Bool {
+        guard let limitID else { return setMenuLimit(.automatic, for: accountID) }
+        guard let limit = accounts.first(where: { $0.id == accountID })?.limits.first(where: { $0.id == limitID }) else { return false }
+        return setMenuLimit(.fixed(limit.selection), for: accountID)
+    }
+    @discardableResult
+    func setMenuLimit(_ choice: MenuLimitChoice, for accountID: String) -> Bool {
         guard let account = accounts.first(where: { $0.id == accountID }) else { return false }
-        if let limitID {
-            guard let limit = account.limits.first(where: { $0.id == limitID }) else { return false }
-            preferences.limitSelections[accountID] = LimitSelection(id: limit.id, windowDurationMins: limit.windowDurationMins)
-        } else { preferences.limitSelections.removeValue(forKey: accountID) }
+        var updated = preferences
+        updated.limitSelections.removeValue(forKey: accountID)
+        updated.lowestRemainingAccountIDs.remove(accountID)
+        switch choice {
+        case .automatic: break
+        case .lowestRemaining: updated.lowestRemainingAccountIDs.insert(accountID)
+        case .fixed(let selected):
+            guard account.limits.contains(where: selected.matches) else { return false }
+            updated.limitSelections[accountID] = selected
+        }
+        preferences = updated
         return true
     }
     func name(for account: UsageAccount) -> String { preferences.aliases[account.id] ?? account.defaultName }
@@ -807,14 +876,25 @@ final class UsageStore: ObservableObject {
         if runtimes["default"] != nil, let configuration, let primary = try? CredentialBinding.read(home: configuration.home), primary.accountID == candidate.id { return true }
         return preferences.profiles.contains { $0.expectedAccountID == candidate.id }
     }
+    func conflictingProfile(for candidate: ProfileCandidate) -> CodexProfile? {
+        preferences.profiles.first {
+            $0.expectedAccountID != candidate.id &&
+            URL(fileURLWithPath: $0.homePath).resolvingSymlinksInPath().standardizedFileURL.path == candidate.home.path
+        }
+    }
     @discardableResult
-    func addProfile(_ candidate: ProfileCandidate) -> Bool {
+    func addProfile(_ candidate: ProfileCandidate, replacing confirmed: CodexProfile? = nil) -> Bool {
         guard let configuration else { return false }
         guard let current = try? ProfileDiscovery.candidate(home: candidate.home, source: candidate.source), current.id == candidate.id else {
             accountMessage = "프로필 계정이 바뀌었습니다. 목록을 다시 확인해주세요."
             return false
         }
         guard !isRegistered(current) else { accountMessage = "이미 연결된 계정입니다"; return false }
+        let conflict = conflictingProfile(for: current)
+        guard conflict == confirmed else {
+            accountMessage = "이 폴더의 연결이 바뀌었습니다. 목록에서 다시 확인해주세요."
+            return false
+        }
         if current.home.resolvingSymlinksInPath().path == configuration.home.resolvingSymlinksInPath().path {
             preferences.defaultProfileDisconnected = false
             runtimes["default"] = ProfileRuntime(id: "default", configuration: configuration, expectedID: nil)
@@ -824,20 +904,35 @@ final class UsageStore: ObservableObject {
             return true
         }
         let profile = CodexProfile(id: UUID().uuidString, homePath: current.home.path, expectedAccountID: current.id)
-        preferences.profiles.append(profile)
+        if let previous = conflict {
+            guard let index = preferences.profiles.firstIndex(of: previous),
+                  let position = profileOrder.firstIndex(of: previous.id) else { return false }
+            guard active[previous.id] == nil else {
+                accountMessage = "이전 계정을 조회 중입니다. 갱신이 끝나면 다시 연결해주세요."
+                return false
+            }
+            runtimes.removeValue(forKey: previous.id)?.automatic?.cancel()
+            queue.removeAll { $0 == previous.id }
+            finishManualAttempt(previous.id, succeeded: false)
+            preferences.profiles[index] = profile
+            profileOrder[position] = profile.id
+        } else {
+            preferences.profiles.append(profile)
+            profileOrder.append(profile.id)
+        }
         runtimes[profile.id] = ProfileRuntime(id: profile.id, configuration: profile.configuration(using: configuration), expectedID: profile.expectedAccountID)
-        profileOrder.append(profile.id)
-        accountMessage = "계정을 추가했습니다"
-        if started { enqueue(profile.id); pump() }
+        accountMessage = conflict == nil ? "계정을 추가했습니다" : "새 계정으로 연결을 변경했습니다."
+        if started { enqueue(profile.id); pump() } else { publish() }
         return true
     }
-    func addProfileFolder(_ home: URL) {
+    func candidateForFolder(_ home: URL) -> ProfileCandidate? {
         guard let candidate = try? ProfileDiscovery.candidate(home: home, source: "선택한 프로필") else {
             accountMessage = "이 폴더에서 Codex ChatGPT 로그인을 확인할 수 없습니다"
-            return
+            return nil
         }
-        if !candidates.contains(where: { $0.id == candidate.id }) { candidates.append(candidate) }
-        _ = addProfile(candidate)
+        candidates.removeAll { $0.home.path == candidate.home.path || $0.id == candidate.id }
+        candidates.append(candidate)
+        return candidate
     }
     var connectionConfiguration: CodexConfiguration? { configuration }
     var connectedAccounts: [ConnectedAccount] {

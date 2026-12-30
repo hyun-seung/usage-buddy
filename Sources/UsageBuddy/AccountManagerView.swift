@@ -8,6 +8,11 @@ struct AccountManagerView: View {
     @ObservedObject var login: AccountLoginController
     @AccountViewState<Bool> private var advanced = false
     @AccountViewState<ConnectedAccount?> private var removing = nil
+    private struct Replacement {
+        let candidate: ProfileCandidate
+        let previous: CodexProfile
+    }
+    @AccountViewState<Replacement?> private var replacement = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -81,7 +86,9 @@ struct AccountManagerView: View {
                                 Text(candidate.source).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
-                            Button("추가") { login.clearMessage(); store.addProfile(candidate) }.controlSize(.small)
+                            Button(store.conflictingProfile(for: candidate) == nil ? "추가" : "연결 변경…") {
+                                connect(candidate)
+                            }.controlSize(.small)
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
                     }
@@ -102,6 +109,22 @@ struct AccountManagerView: View {
             }
             Button("취소", role: .cancel) { removing = nil }
         } message: { Text("로그인 정보는 삭제하지 않습니다. 발견한 계정에서 다시 추가할 수 있습니다.") }
+        .alert("이 폴더의 연결을 변경할까요?", isPresented: Binding(
+            get: { replacement != nil }, set: { if !$0 { replacement = nil } }
+        ), presenting: replacement) { item in
+            Button("연결 변경") { store.addProfile(item.candidate, replacing: item.previous) }
+            Button("취소", role: .cancel) {}
+        } message: { item in
+            Text("이 폴더의 로그인 계정이 바뀌었습니다. UsageBuddy에서 기존 연결을 해제하고 \(item.candidate.email ?? "새 계정")에 연결합니다. 로그인 정보는 변경하지 않습니다.")
+        }
+    }
+    private func connect(_ candidate: ProfileCandidate) {
+        login.clearMessage()
+        if let previous = store.conflictingProfile(for: candidate) {
+            replacement = Replacement(candidate: candidate, previous: previous)
+        } else {
+            store.addProfile(candidate)
+        }
     }
     private func chooseFolder() {
         let panel = NSOpenPanel()
@@ -116,7 +139,7 @@ struct AccountManagerView: View {
             MainActor.assumeIsolated {
                 guard result == .OK, let url = panel.url else { return }
                 login.clearMessage()
-                store.addProfileFolder(url)
+                if let candidate = store.candidateForFolder(url) { connect(candidate) }
             }
         }
     }

@@ -119,6 +119,39 @@ print('synthetic-login-output-must-be-discarded')
         try writeAuth(ownedHome, identity: "owned")
         let discovered = ProfileDiscovery.discover(base: base, userHome: root.appendingPathComponent("discovery"))
         try expect(discovered.contains(where: { $0.home.path == ownedHome.resolvingSymlinksInPath().standardizedFileURL.path && $0.source == "UsageBuddy 로그인" }), "app-owned login rediscovered without folder picker")
+        let discoveryHome = root.appendingPathComponent("discovery")
+        let switched = UsageStore(defaults: defaults, configuration: base, discoveryHome: discoveryHome)
+        let original = discovered.first { $0.source == "UsageBuddy 로그인" }!
+        try expect(switched.addProfile(original), "connect original secondary account")
+        let previous = switched.registeredProfiles[0]
+        switched.setMenuBarVisible(false, for: original.id)
+        try writeAuth(ownedHome, identity: "replacement")
+        switched.refreshCandidates()
+        let incoming = switched.candidates.first { $0.source == "UsageBuddy 로그인" }!
+        try expect(switched.conflictingProfile(for: incoming) == previous, "rediscovery requests replacement")
+        try expect(!switched.addProfile(incoming) && switched.registeredProfiles == [previous], "no implicit replacement")
+        try writeAuth(ownedHome, identity: "changed-again")
+        try expect(!switched.addProfile(incoming, replacing: previous), "login changed during confirmation")
+        try writeAuth(ownedHome, identity: "replacement")
+        let bytes = try Data(contentsOf: ownedHome.appendingPathComponent("auth.json"))
+        let fromFolder = switched.candidateForFolder(ownedHome)!
+        try expect(switched.conflictingProfile(for: fromFolder) == previous, "manual folder uses same confirmation")
+        try expect(switched.addProfile(fromFolder, replacing: previous), "confirmed replacement succeeds")
+        let replacement = switched.registeredProfiles[0]
+        try expect(switched.registeredProfiles.count == 1 && replacement.expectedAccountID == incoming.id &&
+                   replacement.id != previous.id && switched.connectedAccounts.count == 2, "one fresh connection per path")
+        try expect(switched.isMenuBarVisible(incoming.id) && !switched.isMenuBarVisible(original.id), "no transfer of visibility")
+        try expect(try Data(contentsOf: ownedHome.appendingPathComponent("auth.json")) == bytes, "replacing never changes credentials")
+        let restarted = UsageStore(defaults: defaults, configuration: base, discoveryHome: discoveryHome)
+        try expect(restarted.registeredProfiles == [replacement] && restarted.isRegistered(incoming), "replacement survives restart")
+        var legacy = switched.preferences
+        legacy.profiles = [previous, replacement]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: "preferences.v1")
+        let recovered = UsageStore(defaults: defaults, configuration: base, discoveryHome: discoveryHome)
+        try expect(recovered.registeredProfiles == [replacement], "legacy duplicate prefers registered current login")
+        try writeAuth(ownedHome, identity: "unregistered")
+        let unknown = UsageStore(defaults: defaults, configuration: base, discoveryHome: discoveryHome)
+        try expect(unknown.registeredProfiles == [previous], "unknown login is never adopted on restart")
         print("PASS: \(count) account onboarding checks (synthetic login; no real browser/auth changes)")
     }
 }

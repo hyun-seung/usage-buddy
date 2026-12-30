@@ -15,6 +15,10 @@ func runTests() {
     }
     expect(DisplayMode.remaining.percent(used: 100) == 0, "zero remaining")
     expect(DisplayMode.used.percent(used: 0) == 0, "zero used")
+    expect(QuotaPercent.text(0) == "0%" && QuotaPercent.text(100) == "100%", "exact endpoints")
+    expect(QuotaPercent.text(DisplayMode.remaining.percent(used: 99.6)) == "<1%" &&
+           QuotaPercent.text(99.6) == ">99%", "fractional endpoints never appear empty or full")
+    expect(QuotaPercent.text(0.4, spoken: true) == "1퍼센트 미만" && QuotaPercent.text(.nan) == "—", "spoken and invalid values")
     expect(SubscriptionPlan.title("pro") == "Pro", "Pro badge")
     expect(SubscriptionPlan.title("plus") == "Plus", "Plus badge")
     expect(SubscriptionPlan.title(nil) == "플랜 미확인", "missing plan")
@@ -104,6 +108,31 @@ func runTests() {
     expect(store.menuBarLimit(for: otherWindow)?.windowDurationMins == 60, "other actual duration supported")
     let emptyAccount = UsageAccount(id: firstID, defaultName: "Fixture", symbol: "person", limits: [])
     expect(store.menuBarLimit(for: emptyAccount) == nil, "no fabricated windows")
+    let noon = Calendar.current.startOfDay(for: now).addingTimeInterval(43200)
+    func help(_ seconds: TimeInterval?) -> String {
+        UsageLimit(id: "clock", label: "Clock", usedPercent: 0, resetsAt: seconds.map { noon.addingTimeInterval($0) }).resetHelp(now: noon)
+    }
+    expect(help(60).contains("오늘") && help(60).contains(noon.addingTimeInterval(60).formatted(date: .omitted, time: .shortened)), "today and local reset time")
+    expect(help(86400).contains("내일") && !help(172800).contains("내일"), "tomorrow and later dates")
+    expect(help(nil).contains("미제공") && help(0).contains("재조회"), "no invented reset")
+    expect(store.setMenuLimit(.lowestRemaining, for: firstID), "enable lowest remaining")
+    expect(store.menuBarSummaries.map(\.percent) == [42, 24], "lowest remaining per account")
+    expect(UsageStore(defaults: defaults).menuLimitChoice(for: firstID) == .lowestRemaining, "lowest preference restored")
+    store.setMode(.used)
+    expect(store.menuBarSummaries.map(\.percent) == [58, 76], "lowest mode independent of display")
+    store.setMode(.remaining)
+    let partial = UsageAccount(id: firstID, defaultName: "Fixture", symbol: "person", limits: [
+        UsageLimit(id: "unknown", label: "missing", usedPercent: nil, resetsAt: nil),
+        UsageLimit(id: "invalid", label: "invalid", usedPercent: 110, resetsAt: nil),
+        UsageLimit(id: "first", label: "first", usedPercent: 99.5, resetsAt: nil),
+        UsageLimit(id: "second", label: "second", usedPercent: 99.6, resetsAt: nil)
+    ])
+    expect(store.menuBarLimit(for: partial)?.id == "second" && store.menuBarLimit(for: emptyAccount) == nil, "ignore invalid values, compare before rounding")
+    expect(!store.setMenuLimit(.fixed(changedDuration.limits[0].selection), for: firstID) &&
+           store.menuLimitChoice(for: firstID) == .lowestRemaining, "reject stale menu choice after duration change")
+    expect(store.setMenuLimit(.fixed(store.accounts[0].limits[0].selection), for: firstID) &&
+           store.menuBarSummaries.first?.percent == 68, "quick fixed choice replaces lowest mode")
+    expect(store.selectLimit(nil, for: firstID) && store.menuLimitChoice(for: firstID) == .automatic, "restore automatic")
     expect(SnapshotHealth.warning(failed: false, updatedAt: now, resetsAt: nil, now: now.addingTimeInterval(179)) == nil, "fresh snapshot")
     expect(SnapshotHealth.warning(failed: false, updatedAt: now, resetsAt: nil, now: now.addingTimeInterval(180)) != nil, "stale at threshold")
     expect(SnapshotHealth.warning(failed: true, updatedAt: now, resetsAt: nil, now: now)?.contains("조회 실패") == true, "failed snapshot warning")
