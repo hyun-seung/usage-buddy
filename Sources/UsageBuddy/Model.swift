@@ -20,6 +20,33 @@ enum QuotaPercent {
     }
 }
 
+enum MenuBarStyle: String, Codable, CaseIterable {
+    case automatic, regular, compact, rings
+    var title: String {
+        switch self {
+        case .automatic: "자동"
+        case .regular: "일반"
+        case .compact: "컴팩트"
+        case .rings: "원형 게이지"
+        }
+    }
+    func resolved(builtIn: Bool, width: Double) -> Self {
+        guard self == .automatic else { return self }
+        return builtIn || width <= 1440 ? .compact : .regular
+    }
+}
+
+enum SummaryShortcut: String, Codable, CaseIterable {
+    case optionU, controlOptionU, off
+    var title: String {
+        switch self {
+        case .optionU: "⌥ U"
+        case .controlOptionU: "⌃ ⌥ U"
+        case .off: "끔"
+        }
+    }
+}
+
 enum MenuBarMode: String, Codable, CaseIterable {
     case all, selected
     var title: String { self == .all ? "계정별 표시 설정" : "선택한 계정만" }
@@ -93,7 +120,9 @@ struct UsageAccount: Identifiable, Sendable {
     let limits: [UsageLimit]
     var email: String? = nil
     var planType: String? = nil
-    var planTitle: String { SubscriptionPlan.title(planType) }
+    var sessionHash: String? = nil
+    var isClaude: Bool { id == ClaudeBridge.accountID }
+    var planTitle: String { isClaude ? "Claude Code" : SubscriptionPlan.title(planType) }
 }
 
 enum SubscriptionPlan {
@@ -158,6 +187,8 @@ struct Preferences: Codable, Equatable {
     var icons: [String: String] = [:]
     var profiles: [CodexProfile] = []
     var menuBarMode: MenuBarMode = .all
+    var menuBarStyle: MenuBarStyle = .automatic
+    var summaryShortcut: SummaryShortcut = .optionU
     var showMenuBarNames = true
     var iconColors: [String: String] = [:]
     var limitSelections: [String: LimitSelection] = [:]
@@ -166,9 +197,15 @@ struct Preferences: Codable, Equatable {
     var hiddenAccountIDs: Set<String> = []
     // Missing account entry means all windows; an explicit empty list mutes this account.
     var notificationLimitSelections: [String: [LimitSelection]] = [:]
+    var mutedNotificationAccountIDs: Set<String> = []
     var defaultProfileDisconnected = false
 
-    private enum CodingKeys: String, CodingKey { case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors, limitSelections, lowestRemainingAccountIDs, accountOrder, hiddenAccountIDs, notificationLimitSelections, defaultProfileDisconnected }
+    private enum CodingKeys: String, CodingKey {
+        case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors
+        case menuBarStyle, summaryShortcut
+        case limitSelections, lowestRemainingAccountIDs, accountOrder, hiddenAccountIDs
+        case notificationLimitSelections, mutedNotificationAccountIDs, defaultProfileDisconnected
+    }
     init() {}
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -179,6 +216,8 @@ struct Preferences: Codable, Equatable {
         icons = try container.decodeIfPresent([String: String].self, forKey: .icons) ?? [:]
         profiles = try container.decodeIfPresent([CodexProfile].self, forKey: .profiles) ?? []
         menuBarMode = try container.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode) ?? .all
+        menuBarStyle = try container.decodeIfPresent(MenuBarStyle.self, forKey: .menuBarStyle) ?? .automatic
+        summaryShortcut = try container.decodeIfPresent(SummaryShortcut.self, forKey: .summaryShortcut) ?? .optionU
         showMenuBarNames = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarNames) ?? true
         iconColors = try container.decodeIfPresent([String: String].self, forKey: .iconColors) ?? [:]
         limitSelections = try container.decodeIfPresent([String: LimitSelection].self, forKey: .limitSelections) ?? [:]
@@ -186,6 +225,7 @@ struct Preferences: Codable, Equatable {
         accountOrder = try container.decodeIfPresent([String].self, forKey: .accountOrder) ?? []
         hiddenAccountIDs = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenAccountIDs) ?? []
         notificationLimitSelections = try container.decodeIfPresent([String: [LimitSelection]].self, forKey: .notificationLimitSelections) ?? [:]
+        mutedNotificationAccountIDs = try container.decodeIfPresent(Set<String>.self, forKey: .mutedNotificationAccountIDs) ?? []
         defaultProfileDisconnected = try container.decodeIfPresent(Bool.self, forKey: .defaultProfileDisconnected) ?? false
     }
 }
@@ -288,6 +328,11 @@ final class UsageStore: ObservableObject {
     @Published private(set) var accountMessage: String?
     @Published private(set) var appearanceAccountID: String?
     var onFreshSnapshot: ((UsageAccount, Date) -> Void)?
+    private let claude: ClaudeBridge?
+    private var claudeID: UUID?
+    private var claudeSample: ClaudeSample?
+    private var claudeAccount: UsageAccount?
+    var claudeConnected: Bool { claudeID != nil }
     private var runtimes: [String: ProfileRuntime] = [:]
     private var profileOrder: [String] = []
     private var active: [String: Task<Void, Never>] = [:]
@@ -307,7 +352,8 @@ final class UsageStore: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private static let preferencesKey = "preferences.v1"
 
-    init(defaults: UserDefaults, now: Date = Date(), configuration: CodexConfiguration? = nil, discoveryHome: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    init(defaults: UserDefaults, now: Date = Date(), configuration: CodexConfiguration? = nil, discoveryHome: URL = FileManager.default.homeDirectoryForCurrentUser, claude: ClaudeBridge? = nil) {
+        self.claude = configuration == nil ? nil : claude
         self.discoveryHome = discoveryHome
         self.defaults = defaults
         self.configuration = configuration
@@ -330,10 +376,11 @@ final class UsageStore: ObservableObject {
             restored.selectedAccountID = initialAccounts[0].id
         }
         let validIDs = Set(demoAccounts.map(\.id))
-        let isValidID: (String) -> Bool = { validIDs.contains($0) || $0.hasPrefix("codex:") }
+        let isValidID: (String) -> Bool = { validIDs.contains($0) || $0.hasPrefix("codex:") || $0 == ClaudeBridge.accountID }
         var orderedIDs = Set<String>()
         restored.accountOrder = restored.accountOrder.filter { isValidID($0) && orderedIDs.insert($0).inserted }
         restored.hiddenAccountIDs = restored.hiddenAccountIDs.filter(isValidID)
+        restored.mutedNotificationAccountIDs = restored.mutedNotificationAccountIDs.filter(isValidID)
         restored.icons = restored.icons.filter { isValidID($0.key) && AccountIcon(rawValue: $0.value) != nil }
         restored.iconColors = restored.iconColors.filter { isValidID($0.key) && AccountColor(rawValue: $0.value) != nil }
         restored.limitSelections = restored.limitSelections.filter {
@@ -385,6 +432,59 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    func connectClaude() {
+        guard let claude else { return }
+        do {
+            try claude.connect(allowExisting: true)
+            syncClaude()
+            accountMessage = "상태줄을 연결했습니다. 터미널에서 claude를 새로 실행해주세요."
+        } catch {
+            accountMessage = (error as? ClaudeBridge.Issue ?? .changed).localizedDescription
+        }
+    }
+    private func disconnectClaude() {
+        guard let claude, let claudeID else { return }
+        do {
+            try claude.disconnect(claudeID)
+            accountMessage = "Claude 상태줄 연결을 해제했습니다. 로그인은 유지됩니다."
+        } catch {
+            accountMessage = ClaudeBridge.Issue.changed.localizedDescription
+        }
+        syncClaude()
+    }
+    func syncClaude(now: Date = Date(), notify: Bool = true) {
+        guard let claude, !suspended else { return }
+        let id = claude.currentID()
+        let sample = id.flatMap { claude.read($0, now: now) }
+        guard id != claudeID || sample != claudeSample else { return }
+        claudeID = id
+        claudeSample = sample
+        var limits = [UsageLimit]()
+        for (window, minutes, label) in [(sample?.fiveHour, 300, "5시간"), (sample?.sevenDay, 10080, "7일")] {
+            guard let window else { continue }
+            limits.append(UsageLimit(id: "claude:\(minutes)", label: label, usedPercent: window.used,
+                resetsAt: window.reset.map { Date(timeIntervalSince1970: Double($0)) }, windowDurationMins: minutes))
+        }
+        claudeAccount = id == nil ? nil : UsageAccount(id: ClaudeBridge.accountID, defaultName: "Claude Code",
+            symbol: "star", limits: limits, sessionHash: sample?.sessionHash)
+        publish()
+        if notify, let sample, sample.hasUsage, let claudeAccount, now.timeIntervalSince(sample.observedAt) < 180 {
+            onFreshSnapshot?(claudeAccount, sample.observedAt)
+        }
+    }
+    private var claudeStatus: String {
+        guard let sample = claudeSample else { return "첫 응답 대기" }
+        return sample.hasUsage ? "상태줄 수신" : "구독 한도 대기"
+    }
+    private func claudeWarning(now: Date) -> String? {
+        guard let sample = claudeSample, sample.hasUsage, let claudeAccount else { return claudeStatus }
+        if let reset = menuBarLimit(for: claudeAccount)?.resetsAt, reset <= now { return "초기화 이후 응답 대기" }
+        if now.timeIntervalSince(sample.observedAt) >= 180 {
+            return "최근 수신 · " + sample.observedAt.formatted(date: .abbreviated, time: .shortened)
+        }
+        return nil
+    }
+
     var selectedAccount: UsageAccount {
         accounts.first(where: { $0.id == preferences.selectedAccountID }) ?? accounts.first
             ?? UsageAccount(id: "codex-unconnected", defaultName: "Codex 계정", symbol: "person", limits: [])
@@ -394,14 +494,18 @@ final class UsageStore: ObservableObject {
     private var displayAccounts: [UsageAccount] {
         var visible = accounts
         if !isDemo {
+            // The default CLI can switch to an identity already served by another
+            // profile. Its placeholder must never shadow that profile's snapshot.
+            let snapshots = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
             var seen = Set<String>()
             visible = profileOrder.enumerated().compactMap { index, profileID in
                 guard let runtime = runtimes[profileID] else { return nil }
-                let pendingID = runtime.expectedID ?? (try? CredentialBinding.read(home: runtime.configuration.home))?.accountID ?? "pending:\(profileID)"
-                let account = runtime.account ?? UsageAccount(id: pendingID,
-                    defaultName: "계정 \(index + 1)", symbol: "person", limits: [])
-                return seen.insert(account.id).inserted ? account : nil
+                let id = runtime.account?.id ?? runtime.expectedID
+                    ?? (try? CredentialBinding.read(home: runtime.configuration.home))?.accountID ?? "pending:\(profileID)"
+                guard seen.insert(id).inserted else { return nil }
+                return snapshots[id] ?? UsageAccount(id: id, defaultName: "계정 \(index + 1)", symbol: "person", limits: [])
             }
+            if let claudeAccount { visible.append(claudeAccount) }
         }
         let ranks = Dictionary(uniqueKeysWithValues: preferences.accountOrder.enumerated().map { ($0.element, $0.offset) })
         return visible.enumerated().sorted {
@@ -416,9 +520,17 @@ final class UsageStore: ObservableObject {
     }
     func isMenuBarVisible(_ id: String) -> Bool { !preferences.hiddenAccountIDs.contains(id) }
     func setMenuBarVisible(_ visible: Bool, for id: String) {
-        guard connectedAccounts.contains(where: { $0.accountID == id }), id.hasPrefix("codex:") || id.hasPrefix("demo-") else { return }
+        guard connectedAccounts.contains(where: { $0.accountID == id }), id.hasPrefix("codex:") || id.hasPrefix("demo-") || id == ClaudeBridge.accountID else { return }
         if visible { preferences.hiddenAccountIDs.remove(id) }
         else { preferences.hiddenAccountIDs.insert(id) }
+    }
+    func accountNotificationsEnabled(_ id: String) -> Bool {
+        !preferences.mutedNotificationAccountIDs.contains(id)
+    }
+    func setAccountNotifications(_ enabled: Bool, for id: String) {
+        guard accounts.contains(where: { $0.id == id }) else { return }
+        if enabled { preferences.mutedNotificationAccountIDs.remove(id) }
+        else { preferences.mutedNotificationAccountIDs.insert(id) }
     }
     func isNotificationLimitEnabled(_ limit: UsageLimit, for accountID: String) -> Bool {
         preferences.notificationLimitSelections[accountID].map { selections in selections.contains { $0.matches(limit) } } ?? true
@@ -477,19 +589,22 @@ final class UsageStore: ObservableObject {
             let unique = labels.filter { $0 == label }.count > 1 ? "\(label) \(index + 1)" : label
             let limit = menuBarLimit(for: account)
             // Only the default profile can have a file-derived placeholder ID with no pinned identity.
-            let runtime = profileOrder.compactMap { runtimes[$0] }.first { $0.account?.id == account.id || $0.expectedID == account.id || "pending:\($0.id)" == account.id }
+            let connections = profileOrder.compactMap { runtimes[$0] }
+            let runtime = connections.first { $0.account?.id == account.id }
+                ?? connections.first { $0.expectedID == account.id || "pending:\($0.id)" == account.id }
                 ?? runtimes["default"].flatMap { $0.account == nil ? $0 : nil }
-            let failureWithoutSnapshot = runtime?.account == nil ? runtime?.lastFailure : nil
+            let failureWithoutSnapshot = !account.isClaude && runtime?.account == nil ? runtime?.lastFailure : nil
             var warning: String?
             if !isDemo {
                 warning = SnapshotHealth.warning(failed: (runtime?.failures ?? 0) > 0,
                     updatedAt: runtime?.updatedAt, resetsAt: limit?.resetsAt, now: now)
             }
+            if account.isClaude { warning = claudeWarning(now: now) }
             if let failureWithoutSnapshot {
                 warning = failureWithoutSnapshot.message
-            } else if limit == nil {
+            } else if limit == nil && !(account.isClaude && account.limits.isEmpty) {
                 warning = preferences.limitSelections[account.id] == nil ? "제공된 한도 구간 없음" : "선택한 구간이 현재 제공되지 않습니다"
-            } else if preferences.mode.percent(used: limit?.usedPercent) == nil {
+            } else if limit != nil && preferences.mode.percent(used: limit?.usedPercent) == nil {
                 warning = "선택한 구간의 사용률 미제공"
             }
             return MenuBarSummary(id: account.id, name: unique, symbol: icon(for: account),
@@ -497,7 +612,7 @@ final class UsageStore: ObservableObject {
                                   limitLabel: limit?.selectionTitle ?? (failureWithoutSnapshot == nil ? "구간 미제공" : "한도 미확인"), warning: warning)
         }
     }
-    func menuBarDescription(for summaries: [MenuBarSummary]) -> String {
+    func menuBarDescription(for summaries: [MenuBarSummary], now: Date = Date()) -> String {
         guard !summaries.isEmpty else { return "메뉴바 표시 계정 없음 · 클릭해 설정에서 다시 표시" }
         return summaries.map { summary in
             let account = accounts.first(where: { $0.id == summary.id })
@@ -510,8 +625,18 @@ final class UsageStore: ObservableObject {
             }
             let plan = isDemo ? "" : " · \(account?.planTitle ?? "플랜 미확인")"
             let health = summary.warning.map { " · ⚠ " + $0 } ?? ""
-            return "\(label)\(plan) · \(summary.color.title) · \(summary.limitLabel) · \(preferences.mode.shortTitle) \(summary.valueText)\(health)"
-        }.joined(separator: "\n")
+            let header = "\(label)\(plan) · \(summary.color.title)\(health)"
+            guard let account, !account.limits.isEmpty else { return header }
+            let selected = menuBarLimit(for: account)?.selection
+            let lines = account.limits.map { limit in
+                let marker = selected == limit.selection ? "▸" : "·"
+                let title = limit.label.contains("@") ? "한도 구간" : limit.label
+                let remaining = QuotaPercent.text(DisplayMode.remaining.percent(used: limit.usedPercent))
+                let used = preferences.mode == .used ? "사용 \(QuotaPercent.text(DisplayMode.used.percent(used: limit.usedPercent))) · " : ""
+                return "  \(marker) \(title) · \(used)잔여 \(remaining) · \(limit.resetHelp(now: now))"
+            }
+            return ([header] + lines).joined(separator: "\n")
+        }.joined(separator: "\n\n")
     }
     func menuLimitChoice(for id: String) -> MenuLimitChoice {
         if let fixed = preferences.limitSelections[id] { return .fixed(fixed) }
@@ -571,6 +696,7 @@ final class UsageStore: ObservableObject {
     }
     func resetColor(for id: String) {
         guard accounts.contains(where: { $0.id == id }) else { return }
+        if id == ClaudeBridge.accountID { preferences.iconColors[id] = AccountColor.orange.rawValue; return }
         let used = Set(accounts.filter { $0.id != id }.map { color(for: $0.id) })
         let automatic = AccountColor.allCases.first(where: { !used.contains($0) }) ?? .blue
         preferences.iconColors[id] = automatic.rawValue
@@ -588,6 +714,8 @@ final class UsageStore: ObservableObject {
     }
     func setMode(_ mode: DisplayMode) { preferences.mode = mode }
     func setMenuBarMode(_ mode: MenuBarMode) { preferences.menuBarMode = mode }
+    func setMenuBarStyle(_ style: MenuBarStyle) { preferences.menuBarStyle = style }
+    func setSummaryShortcut(_ shortcut: SummaryShortcut) { preferences.summaryShortcut = shortcut }
     func setShowMenuBarNames(_ show: Bool) { preferences.showMenuBarNames = show }
     func select(_ id: String) {
         guard accounts.contains(where: { $0.id == id }) else { return }
@@ -602,6 +730,7 @@ final class UsageStore: ObservableObject {
     }
     func start() {
         started = true
+        syncClaude(notify: false)
         if !isDemo { refresh() }
     }
     func refresh() {
@@ -620,6 +749,7 @@ final class UsageStore: ObservableObject {
             }
             return
         }
+        syncClaude()
         for id in profileOrder { enqueue(id) }
         pump()
     }
@@ -648,6 +778,9 @@ final class UsageStore: ObservableObject {
         if suspended { return "갱신 일시 정지 중입니다. Mac이 깨어나면 다시 확인합니다." }
         if isRefreshing { return "갱신 중입니다. 완료될 때까지 기다려주세요." }
         if isDemo { return "샘플 데이터를 다시 읽습니다. 실제 계정은 조회하지 않습니다." }
+        if claudeConnected && (profileOrder.isEmpty || canRefresh) {
+            return "Codex는 직접 조회합니다. Claude는 새 응답이 오면 상태줄에서 갱신됩니다."
+        }
         if profileOrder.isEmpty { return "먼저 계정 관리에서 계정을 연결해주세요." }
         if canRefresh { return "연결된 계정의 사용량을 지금 확인합니다. 조회 제한을 받은 계정은 기다립니다." }
         if let retry = profileOrder.compactMap({ runtimes[$0]?.blockedUntil }).filter({ $0 > now }).min() {
@@ -661,11 +794,14 @@ final class UsageStore: ObservableObject {
         if let result = refreshActionResult, now.timeIntervalSince(result.finishedAt) < 10 {
             return RefreshPresentation(title: result.message, symbol: result.needsAttention ? "exclamationmark.circle" : "checkmark.circle.fill", needsAttention: result.needsAttention)
         }
+        if profileOrder.isEmpty && claudeConnected {
+            return RefreshPresentation(title: claudeStatus, symbol: "clock", needsAttention: false)
+        }
         if !isDemo && profileOrder.isEmpty { return RefreshPresentation(title: "계정 연결 필요", symbol: "person.badge.plus", needsAttention: true) }
         if !canRefresh, let retry = profileOrder.compactMap({ runtimes[$0]?.blockedUntil }).filter({ $0 > now }).min() {
             return RefreshPresentation(title: "\(max(1, Int(ceil(retry.timeIntervalSince(now)))))초 후 재시도", symbol: "clock", needsAttention: true)
         }
-        if !isDemo && connectionDiagnostics(now: now).contains(where: { $0.phase == .failed || $0.phase == .duplicate || $0.phase == .stale }) {
+        if !isDemo && connectionDiagnostics(now: now).contains(where: { $0.id != ClaudeBridge.accountID && ($0.phase == .failed || $0.phase == .duplicate || $0.phase == .stale) }) {
             return RefreshPresentation(title: "연결 확인 필요", symbol: "exclamationmark.triangle", needsAttention: true)
         }
         if let updated = isDemo ? lastDemoRefresh : lastUpdated {
@@ -769,6 +905,8 @@ final class UsageStore: ObservableObject {
         guard !isDemo else { return }
         var seen = Set<String>()
         accounts = profileOrder.compactMap { runtimes[$0]?.account }.filter { seen.insert($0.id).inserted }
+        let codexCount = accounts.count
+        if let claudeAccount { accounts.append(claudeAccount) }
         reconcileSelectedAccount()
         if let appearanceAccountID, !accounts.contains(where: { $0.id == appearanceAccountID }) { self.appearanceAccountID = nil }
         // Remember automatic colors by identity so removing another profile does not change them.
@@ -778,6 +916,7 @@ final class UsageStore: ObservableObject {
         let errors = profileOrder.compactMap { runtimes[$0] }.filter { $0.failures > 0 || $0.status.contains("이미 연결") }
         if isRefreshing { statusMessage = "Codex CLI · 계정별 갱신 중…" }
         else if let error = errors.first { statusMessage = error.status }
+        else if claudeConnected { statusMessage = (codexCount > 0 ? "Codex \(codexCount)개 · " : "") + "Claude " + claudeStatus }
         else { statusMessage = accounts.isEmpty ? "연결된 Codex 계정 없음" : "Codex CLI · \(accounts.count)개 계정 조회 완료" }
     }
     private func reconcileSelectedAccount() {
@@ -795,11 +934,13 @@ final class UsageStore: ObservableObject {
         preferences.selectedAccountID = first.id
     }
     func accountStatus(_ id: String) -> String? {
+        if id == ClaudeBridge.accountID { return claudeStatus }
         guard !isDemo else { return nil }
         return profileOrder.compactMap { runtimes[$0] }.first(where: { $0.account?.id == id })?.status
     }
     func accountUpdatedAt(_ id: String) -> Date? {
-        profileOrder.compactMap { runtimes[$0] }.first(where: { $0.account?.id == id })?.updatedAt
+        if id == ClaudeBridge.accountID { return claudeSample?.observedAt }
+        return profileOrder.compactMap { runtimes[$0] }.first(where: { $0.account?.id == id })?.updatedAt
     }
     func canRetryConnection(_ id: String, now: Date = Date()) -> Bool {
         guard !isDemo, !suspended, let runtime = runtimes[id] else { return false }
@@ -827,7 +968,7 @@ final class UsageStore: ObservableObject {
                     nextAttemptAt: now.addingTimeInterval(25), failureCount: 1, retainsSnapshot: false, canRetry: false)
             ]
         }
-        return profileOrder.enumerated().compactMap { index, id in
+        var results: [ConnectionDiagnostic] = profileOrder.enumerated().compactMap { index, id in
             guard let runtime = runtimes[id] else { return nil }
             let identity = runtime.account?.id ?? runtime.expectedID
             let name = runtime.account.map { self.name(for: $0) }
@@ -858,9 +999,19 @@ final class UsageStore: ObservableObject {
                 retainsSnapshot: runtime.lastFailure != nil && runtime.account != nil,
                 canRetry: canRetryConnection(id, now: now))
         }
+        if let account = claudeAccount {
+            let received = claudeSample?.observedAt
+            let phase: ConnectionPhase = suspended ? .paused : account.limits.isEmpty ? .waiting : claudeWarning(now: now) == nil ? .healthy : .stale
+            results.append(ConnectionDiagnostic(id: account.id, name: name(for: account), email: nil, phase: phase,
+                reason: claudeWarning(now: now), guidance: "Claude Code를 새로 실행하고 구독 계정으로 질문하세요. 응답에 포함된 한도만 표시합니다.",
+                lastAttemptAt: received, lastSuccessAt: account.limits.isEmpty ? nil : received, nextAttemptAt: nil,
+                failureCount: 0, retainsSnapshot: phase == .stale, canRetry: false))
+        }
+        return results
     }
     func accountWarning(for account: UsageAccount, now: Date = Date()) -> String? {
         guard !isDemo else { return nil }
+        if account.isClaude { return claudeWarning(now: now) }
         let runtime = profileOrder.compactMap { runtimes[$0] }.first { $0.account?.id == account.id }
         return SnapshotHealth.warning(failed: (runtime?.failures ?? 0) > 0, updatedAt: runtime?.updatedAt,
             resetsAt: menuBarLimit(for: account)?.resetsAt, now: now)
@@ -939,7 +1090,7 @@ final class UsageStore: ObservableObject {
         if isDemo {
             return orderedAccounts.map { ConnectedAccount(id: $0.id, accountID: $0.id, name: name(for: $0), email: nil, source: "샘플 계정", status: "연결됨") }
         }
-        return profileOrder.compactMap { id in
+        var results: [ConnectedAccount] = profileOrder.compactMap { id in
             guard let runtime = runtimes[id] else { return nil }
             let binding = try? CredentialBinding.read(home: runtime.configuration.home)
             let validBinding = binding.flatMap { runtime.expectedID == nil || runtime.expectedID == $0.accountID ? $0 : nil }
@@ -949,10 +1100,16 @@ final class UsageStore: ObservableObject {
             return ConnectedAccount(id: id, accountID: identity, name: label, email: email,
                 source: id == "default" ? "기본 Codex CLI" : "추가 연결", status: runtime.status)
         }
+        if let account = claudeAccount {
+            results.append(ConnectedAccount(id: account.id, accountID: account.id, name: name(for: account),
+                email: nil, source: "Claude Code 상태줄", status: claudeStatus))
+        }
+        return results
     }
     var registeredProfiles: [CodexProfile] { preferences.profiles }
     func profileStatus(_ id: String) -> String { runtimes[id]?.status ?? "연결 대기" }
     func removeProfile(_ id: String) {
+        if id == ClaudeBridge.accountID { disconnectClaude(); return }
         guard let runtime = runtimes.removeValue(forKey: id) else { return }
         if id == "default" { preferences.defaultProfileDisconnected = true }
         runtime.generation += 1
@@ -982,6 +1139,7 @@ final class UsageStore: ObservableObject {
     }
     func resume() {
         suspended = false
+        syncClaude()
         for runtime in runtimes.values {
             if let blocked = runtime.blockedUntil, blocked > Date() { schedule(runtime, after: blocked.timeIntervalSinceNow) }
             else { enqueue(runtime.id) }

@@ -44,21 +44,26 @@ struct ConnectionDiagnosticsView: View {
             Text(item.guidance).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
-            detail("최근 조회 시도", value: timestamp(item.lastAttemptAt))
-            detail("이 연결의 마지막 정상 조회", value: timestamp(item.lastSuccessAt))
-            detail("다음 자동 조회", value: nextAttempt(item, now: now))
-            HStack {
-                if item.failureCount > 0 {
-                    Text("연속 실패 \(item.failureCount)회\(item.failureCount >= 6 ? " 이상" : "")")
-                        .font(.caption).foregroundStyle(.secondary)
+            if item.id == ClaudeBridge.accountID {
+                detail("최근 상태줄 수신", value: timestamp(item.lastAttemptAt))
+                detail("다음 갱신", value: "Claude Code 응답 시")
+            } else {
+                detail("최근 조회 시도", value: timestamp(item.lastAttemptAt))
+                detail("이 연결의 마지막 정상 조회", value: timestamp(item.lastSuccessAt))
+                detail("다음 자동 조회", value: nextAttempt(item, now: now))
+                HStack {
+                    if item.failureCount > 0 {
+                        Text("연속 실패 \(item.failureCount)회\(item.failureCount >= 6 ? " 이상" : "")")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if item.retainsSnapshot {
+                        Text("마지막 정상값 유지 중").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button(item.phase == .refreshing ? "조회 중…" : "다시 확인") { store.retryConnection(item.id) }
+                        .controlSize(.small).disabled(!item.canRetry)
+                        .help("이 연결만 다시 조회합니다. 대기 중이거나 조회 제한을 받은 동안에는 기다려주세요.")
                 }
-                if item.retainsSnapshot {
-                    Text("마지막 정상값 유지 중").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                Button(item.phase == .refreshing ? "조회 중…" : "다시 확인") { store.retryConnection(item.id) }
-                    .controlSize(.small).disabled(!item.canRetry)
-                    .help("이 연결만 다시 조회합니다. 대기 중이거나 조회 제한을 받은 동안에는 기다려주세요.")
             }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))

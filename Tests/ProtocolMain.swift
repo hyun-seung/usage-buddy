@@ -161,7 +161,8 @@ struct ProtocolChecks {
         let privateDetails = store.menuBarDescription(for: privateSummaries)
         guard privateSummaries.map(\.name) == ["계정 1", "계정 2", "계정 3"],
               !privateDetails.contains("fixture"), !privateDetails.contains("@"), !privateDetails.contains("팀 계정"),
-              privateDetails.contains("계정 3"), privateDetails.contains("75%"),
+              privateDetails.contains("계정 3"), privateDetails.contains("▸ 15분 · 잔여 75%"),
+              privateDetails.contains("Additional · 1시간 · 잔여 100% · 초기화 시간 미제공"),
               store.name(for: account) == "팀 계정", account.email == "fixture1@example.test" else {
             throw CodexFailure.invalidResponse
         }
@@ -169,6 +170,9 @@ struct ProtocolChecks {
         print("PASS: menu bar hides emails and aliases while preserving account details")
         let previous = store.accounts.map(\.id)
         store.setMenuBarVisible(false, for: account.id)
+        guard !store.menuBarDescription(for: store.menuBarSummaries).contains("팀 계정") else {
+            throw CodexFailure.invalidResponse
+        }
         try "broken".write(to: configs[1].home.appendingPathComponent("scenario"), atomically: true, encoding: .utf8)
         store.refresh()
         try await settle()

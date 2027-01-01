@@ -46,9 +46,10 @@ final class SystemUsageNotificationService: NSObject, UsageNotificationService, 
 struct UsageNotificationRecord: Codable {
     let cycle: Int?
     let sentAt: Date
+    var thresholdAtSend: Int? = nil
 }
 
-// Only opaque hashes and cycle timestamps are persisted; no email, alias or raw response.
+// Store opaque keys, timestamps and the alert threshold only.
 struct UsageNotificationPolicy {
     var records: [String: UsageNotificationRecord] = [:]
     static func key(accountID: String, limit: UsageLimit) -> String {
@@ -64,8 +65,11 @@ struct UsageNotificationPolicy {
         let remaining = 100 - used
         // A response fetched before the alert cannot establish a later recovery.
         if let previous = records[key], fetchedAt < previous.sentAt { return nil }
-        // Without a reset timestamp, rearm only after an observed recovery, with hysteresis.
-        if remaining > Double(threshold + 5), limit.resetsAt == nil || records[key]?.cycle == nil {
+        // A lower setting cannot prove recovery. Older records have no threshold,
+        // so require recovery above the highest originally selectable threshold.
+        if let previous = records[key], previous.cycle == nil || limit.resetsAt == nil,
+           previous.cycle.map({ fetchedAt.timeIntervalSince1970 >= Double($0) }) ?? true,
+           remaining > Double(max(previous.thresholdAtSend ?? 30, threshold)) + 5 {
             records.removeValue(forKey: key)
         }
         guard remaining <= Double(threshold) else { return nil }
@@ -83,8 +87,9 @@ struct UsageNotificationPolicy {
         }
         return key
     }
-    mutating func markSent(key: String, limit: UsageLimit, now: Date) {
-        records[key] = UsageNotificationRecord(cycle: limit.resetsAt.flatMap { Int(exactly: $0.timeIntervalSince1970.rounded()) }, sentAt: now)
+    mutating func markSent(key: String, limit: UsageLimit, now: Date, threshold: Int) {
+        records[key] = UsageNotificationRecord(cycle: limit.resetsAt.flatMap { Int(exactly: $0.timeIntervalSince1970.rounded()) },
+                                               sentAt: now, thresholdAtSend: threshold)
         if records.count > 512 {
             records = Dictionary(uniqueKeysWithValues: records.sorted { $0.value.sentAt > $1.value.sentAt }.prefix(512).map { ($0.key, $0.value) })
         }
@@ -175,7 +180,10 @@ final class UsageNotificationController: ObservableObject {
     private var policy: UsageNotificationPolicy
     private var resetPolicy: UsageResetNotificationPolicy
     private var inFlight: Set<String> = []
+    private var claudeSession: String?
     private var scopesByAccount: [String: NotificationWindowScope] = [:]
+    private var mutedAccounts: Set<String> = []
+    private var muteObserver: AnyCancellable?
     private static let ledgerKey = "notifications.ledger.v1"
     private static let resetLedgerKey = "notifications.resetLedger.v1"
     var canChange: Bool { service != nil }
@@ -203,6 +211,17 @@ final class UsageNotificationController: ObservableObject {
         resetPolicy = UsageResetNotificationPolicy(records: defaults.data(forKey: Self.resetLedgerKey).flatMap {
             try? JSONDecoder().decode([String: UsageNotificationRecord].self, from: $0)
         } ?? [:])
+    }
+    func observeAccountSettings(in store: UsageStore) {
+        muteObserver = store.$preferences.map(\.mutedNotificationAccountIDs).removeDuplicates().sink { [weak self] muted in
+            guard let self else { return }
+            // Clear the comparison baseline even if no poll occurs while muted.
+            for id in self.mutedAccounts.symmetricDifference(muted) {
+                self.resetPolicy.clearSession(accountID: id)
+                self.scopesByAccount.removeValue(forKey: id)
+            }
+            self.mutedAccounts = muted
+        }
     }
     func refresh() async {
         guard let service else { return }
@@ -266,9 +285,14 @@ final class UsageNotificationController: ObservableObject {
     }
 
     func receive(_ account: UsageAccount, displayName: String, fetchedAt: Date, now: Date = Date(), allowedLimits: [LimitSelection]? = nil) async {
-        guard enabled || resetEnabled, let service else { return }
+        guard enabled || resetEnabled, !mutedAccounts.contains(account.id), let service else { return }
         await refresh()
-        guard (enabled || resetEnabled), permission == .allowed else { return }
+        guard (enabled || resetEnabled), !mutedAccounts.contains(account.id), permission == .allowed else { return }
+        if account.isClaude && claudeSession != account.sessionHash {
+            resetPolicy.clearSession(accountID: account.id)
+            claudeSession = account.sessionHash
+        }
+        let alertThreshold = threshold
         let scope: NotificationWindowScope = allowedLimits.map { .selected(Set($0)) } ?? .all
         if let previous = scopesByAccount[account.id], previous != scope {
             // Changing one account's scope must not create retrospective reset alerts or erase other baselines.
@@ -281,7 +305,7 @@ final class UsageNotificationController: ObservableObject {
             let resetKey = resetEnabled ? resetPolicy.observe(accountID: account.id, planType: account.planType,
                 limit: limit, fetchedAt: fetchedAt, now: now) : nil
             let lowKey = enabled ? policy.candidate(accountID: account.id, limit: limit,
-                threshold: threshold, fetchedAt: fetchedAt, now: now) : nil
+                threshold: alertThreshold, fetchedAt: fetchedAt, now: now) : nil
             // Reserve every eligible window before the first send can suspend.
             guard let key = resetKey ?? lowKey, let used = limit.usedPercent, inFlight.insert(key).inserted else { continue }
             alerts.append(WindowAlert(key: key, limit: limit, remaining: 100 - used,
@@ -302,7 +326,7 @@ final class UsageNotificationController: ObservableObject {
                     body: "\(safeName) · \(details)\(overflow)")
                 for alert in alerts {
                     if alert.reset { resetPolicy.markSent(key: alert.key, limit: alert.limit, now: now) }
-                    if alert.low { policy.markSent(key: alert.key, limit: alert.limit, now: now) }
+                    if alert.low { policy.markSent(key: alert.key, limit: alert.limit, now: now, threshold: alertThreshold) }
                 }
             } catch { feedback = "알림을 보내지 못했습니다. macOS 알림 설정을 확인해주세요." }
         }

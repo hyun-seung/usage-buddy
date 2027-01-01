@@ -145,6 +145,13 @@ struct ResetNotificationTests {
         expect(combinedService.sends.count == 2 && combinedService.sends.last!.0.hasPrefix("usagebuddy-reset-"), "simultaneous reset and low balance share one banner")
         await combined.receive(stillLow, displayName: "개인", fetchedAt: crossed.addingTimeInterval(1), now: crossed.addingTimeInterval(1))
         expect(combinedService.sends.count == 2, "combined reset notification also deduplicates low threshold on next poll")
+        let initial = UsageAccount(id: ClaudeBridge.accountID, defaultName: "Claude", symbol: "star",
+                                   limits: [limit(used: 75)], sessionHash: "a")
+        let next = UsageAccount(id: ClaudeBridge.accountID, defaultName: "Claude", symbol: "star",
+                                limits: [limit(used: 3, end: 330)], sessionHash: "b")
+        await combined.receive(initial, displayName: "Claude", fetchedAt: now, now: now)
+        await combined.receive(next, displayName: "Claude", fetchedAt: crossed, now: crossed)
+        expect(combinedService.sends.count == 2, "no Claude reset notifications across sessions")
         print("PASS: \(count) reset notification checks (fake service; no real permissions or notifications changed)")
     }
 }

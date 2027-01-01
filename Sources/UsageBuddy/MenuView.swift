@@ -172,7 +172,7 @@ private struct CompactAccountView: View {
                         .accessibilityLabel("\(store.preferences.mode.shortTitle) \(QuotaPercent.text(percent, spoken: true))")
                 }.font(.system(size: 12))
                 HStack {
-                    if account.limits.isEmpty { Text("제공된 한도 없음") }
+                    if account.limits.isEmpty { Text(account.isClaude ? "Claude 상태줄" : "제공된 한도 없음") }
                     else { LimitMenu(store: store, account: account, compact: true) }
                     Spacer(minLength: 6)
                     Text(warning ?? limit.map { LimitView.resetText(for: $0, now: context.date) } ?? (account.limits.isEmpty ? "—" : "구간을 다시 선택하세요"))
@@ -266,7 +266,7 @@ struct AccountView: View {
                 Text(account.planTitle).font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary).padding(.horizontal, 7).padding(.vertical, 3)
                     .background(.quaternary, in: Capsule())
-                    .accessibilityLabel("ChatGPT 구독 플랜: \(account.planTitle)")
+                    .accessibilityLabel(account.isClaude ? "Claude Code 상태줄" : "ChatGPT 구독 플랜: \(account.planTitle)")
             }
             if let status = store.accountStatus(account.id) {
                 HStack {
@@ -323,8 +323,15 @@ struct AccountView: View {
             }
             if showEmailAlways {
                 Divider()
+                let alertsEnabled = store.accountNotificationsEnabled(account.id)
                 HStack {
-                    Text("알림 받을 구간").font(.system(size: 11, weight: .medium))
+                    Toggle("계정 알림", isOn: Binding(
+                        get: { store.accountNotificationsEnabled(account.id) },
+                        set: { store.setAccountNotifications($0, for: account.id) }))
+                        .toggleStyle(.switch).controlSize(.small).font(.system(size: 11, weight: .medium))
+                        .accessibilityLabel("\(store.name(for: account)) 계정 알림")
+                        .accessibilityIdentifier("account-notifications")
+                        .help("부족·초기화 알림을 함께 끄거나 켭니다. 선택한 구간은 유지됩니다.")
                     Spacer()
                     Picker("알림 받을 구간", selection: Binding(
                         get: { store.preferences.notificationLimitSelections[account.id] == nil },
@@ -332,9 +339,13 @@ struct AccountView: View {
                         Text("모든 구간").tag(true)
                         Text("직접 선택").tag(false)
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 180)
+                        .disabled(!alertsEnabled)
                         .accessibilityLabel("\(store.name(for: account)) 알림 구간 방식")
                 }
-                if let selected = store.preferences.notificationLimitSelections[account.id] {
+                if !alertsEnabled {
+                    Text("이 계정의 모든 알림을 껐습니다. 다시 켜면 기존 구간 선택이 적용됩니다.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if let selected = store.preferences.notificationLimitSelections[account.id] {
                     ForEach(account.limits) { limit in
                         Toggle(limit.selectionTitle, isOn: Binding(
                             get: { store.isNotificationLimitEnabled(limit, for: account.id) },
@@ -350,11 +361,13 @@ struct AccountView: View {
                             .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Text("부족·초기화 알림에 공통 적용합니다. 알림 켜기는 일반 설정에서 관리합니다.")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if alertsEnabled {
+                    Text("일반 설정에서 켠 부족·초기화 알림을 선택한 구간에 적용합니다.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if account.limits.isEmpty {
-                Text("이 계정에서 제공된 사용 한도 구간이 없습니다. 무제한을 의미하지는 않습니다.")
+                Text(account.isClaude ? "터미널에서 claude를 새로 실행한 뒤 질문하면 제공된 구독 한도가 표시됩니다." : "이 계정에서 제공된 사용 한도 구간이 없습니다. 무제한을 의미하지는 않습니다.")
                     .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(.horizontal, 16).padding(.vertical, 14)
@@ -463,7 +476,19 @@ enum SettingsSection: String {
 
 // Keep explicit setter closures in these bindings. Passing method references
 // directly can crash the Swift 6.2/6.3 compiler on Intel Macs.
+private struct MenuBarPreview: NSViewRepresentable {
+    let title: NSAttributedString
+    func makeNSView(context: Context) -> NSTextField {
+        NSTextField(labelWithAttributedString: title)
+    }
+    func updateNSView(_ field: NSTextField, context: Context) {
+        field.attributedStringValue = title
+        field.invalidateIntrinsicContentSize()
+    }
+}
+
 struct SettingsView: View {
+    @ObservedObject var shortcuts: SummaryShortcutController
     @ObservedObject var store: UsageStore
     @ObservedObject var loginLaunch: LoginLaunchController
     @ObservedObject var usageNotifications: UsageNotificationController
@@ -471,9 +496,10 @@ struct SettingsView: View {
     let diagnoseConnections: () -> Void
     @ViewState<SettingsSection> private var selection: SettingsSection
 
-    init(store: UsageStore, loginLaunch: LoginLaunchController, usageNotifications: UsageNotificationController, manageAccounts: @escaping () -> Void, diagnoseConnections: @escaping () -> Void,
+    init(store: UsageStore, shortcuts: SummaryShortcutController, loginLaunch: LoginLaunchController, usageNotifications: UsageNotificationController, manageAccounts: @escaping () -> Void, diagnoseConnections: @escaping () -> Void,
          initialSection: SettingsSection = .general) {
         self.store = store
+        self.shortcuts = shortcuts
         self.loginLaunch = loginLaunch
         self.usageNotifications = usageNotifications
         self.diagnoseConnections = diagnoseConnections
@@ -540,7 +566,7 @@ struct SettingsView: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
                         Label("사용량 자동 갱신", systemImage: "arrow.clockwise").font(.headline)
-                        Text("계정별로 60초마다 갱신합니다. Mac이 잠들면 쉬고, 깨어나면 다시 확인합니다.")
+                        Text("Codex는 60초마다, Claude는 상태줄에 새 값이 오면 갱신합니다. 절전 중에는 쉽니다.")
                         Text("조회에 실패해도 마지막 정상값을 유지합니다.")
                     }.font(.callout).foregroundStyle(.secondary)
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -581,40 +607,87 @@ struct SettingsView: View {
                     }
                 }.padding(1)
             }
-            Text("이메일은 계정을 구분하기 위해 표시합니다. 로그인·연결 해제는 계정 추가·관리에서 진행하세요.")
+            Text("Claude는 이메일 없이 최근 세션 한 개만 표시합니다. 로그인·연결 해제는 계정 추가·관리에서 진행하세요.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20)
     }
 
     private var displaySettings: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            heading("메뉴바 표시", detail: "공간이 좁으면 이름부터 생략하고 나머지 계정 수를 +숫자로 표시합니다.")
-            VStack(alignment: .leading, spacing: 10) {
-                Text("표시할 계정").font(.headline)
-                Picker("표시할 계정", selection: Binding(get: { store.preferences.menuBarMode }, set: { store.setMenuBarMode($0) })) {
-                    ForEach(MenuBarMode.allCases, id: \.self) { Text($0.title).tag($0) }
+        let style = store.preferences.menuBarStyle
+        let resolved = style == .automatic ? shortcuts.automaticStyle : style
+        let summaries = store.menuBarSummaries
+        let title = MenuBarTitle.make(summaries, showNames: store.preferences.showMenuBarNames,
+                                      isDemo: false, maxWidth: 350, style: resolved)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 19) {
+                HStack {
+                    Text("표시 방식").font(.headline)
+                    Spacer()
+                    if style == .automatic {
+                        Text("현재 " + resolved.title).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Picker("표시 방식", selection: Binding(get: { store.preferences.menuBarStyle }, set: { store.setMenuBarStyle($0) })) {
+                    ForEach(MenuBarStyle.allCases, id: \.self) { Text($0.title).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
-                Text("계정별 표시 여부와 순서는 계정 탭에서 변경합니다. 모두 숨겨도 앱 아이콘에서 설정을 열 수 있습니다.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("계정 이름 표시", isOn: Binding(get: { store.preferences.showMenuBarNames }, set: { store.setShowMenuBarNames($0) }))
-                    .toggleStyle(.switch)
-                Text("끄면 메뉴바와 툴팁, 음성 안내에서 이름과 이메일을 숨깁니다. 클릭 메뉴와 설정에서는 계속 확인할 수 있습니다.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Text("퍼센트 기준").font(.headline)
-                Picker("퍼센트 기준", selection: Binding(get: { store.preferences.mode }, set: { store.setMode($0) })) {
-                    ForEach(DisplayMode.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden()
-                Text("메뉴바와 상세 화면에 함께 적용합니다. 계정별 한도 구간은 계정 탭에서 선택합니다.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }.padding(20)
+                VStack(spacing: 7) {
+                    MenuBarPreview(title: title)
+                        .fixedSize().frame(maxWidth: .infinity).frame(height: 36)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityLabel("메뉴바 미리보기")
+                    Text(styleHint(style)).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack {
+                        Text("표시할 계정")
+                        Spacer()
+                        Picker("표시할 계정", selection: Binding(get: { store.preferences.menuBarMode }, set: { store.setMenuBarMode($0) })) {
+                            ForEach(MenuBarMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 240, alignment: .trailing)
+                    }
+                    HStack {
+                        Text("퍼센트 기준")
+                        Spacer()
+                        Picker("퍼센트 기준", selection: Binding(get: { store.preferences.mode }, set: { store.setMode($0) })) {
+                            ForEach(DisplayMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 240, alignment: .trailing)
+                    }
+                    HStack {
+                        Text("계정 이름 표시")
+                        Spacer()
+                        Toggle("계정 이름 표시", isOn: Binding(get: { store.preferences.showMenuBarNames }, set: { store.setShowMenuBarNames($0) }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    }
+                    Text("끄면 일반 표시와 도움말, 음성 안내에서 이름과 이메일을 숨깁니다.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Divider()
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Text("요약 열기 단축키")
+                        Spacer()
+                        Picker("요약 열기 단축키", selection: Binding(get: { store.preferences.summaryShortcut }, set: { store.setSummaryShortcut($0) })) {
+                            ForEach(SummaryShortcut.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }.labelsHidden().frame(width: 120, alignment: .trailing)
+                    }
+                    Text(shortcuts.failed ? "단축키를 등록할 수 없습니다. 다른 조합을 선택하세요." :
+                         "메뉴바가 가려져도 포인터가 있는 화면에서 요약을 열고 닫습니다.")
+                        .font(.caption).foregroundStyle(shortcuts.failed ? Color.orange : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }.padding(20)
+        }
+    }
+
+    private func styleHint(_ style: MenuBarStyle) -> String {
+        switch style {
+        case .automatic: "내장 화면과 폭이 좁은 화면에서는 컴팩트로, 넓은 외부 화면에서는 일반으로 표시합니다."
+        case .regular: "아이콘과 퍼센트를 표시합니다. 공간이 좁으면 이름부터 생략하고 나머지 계정은 +숫자로 묶습니다."
+        case .compact: "계정 아이콘과 숫자만 표시합니다. 1% 미만은 <1로 표시합니다."
+        case .rings: "계정 색상으로 비율을 표시합니다. 가운데 선은 값이 없다는 뜻입니다. 마우스를 올리면 수치를 볼 수 있습니다."
+        }
     }
 
     private func heading(_ title: String, detail: String) -> some View {

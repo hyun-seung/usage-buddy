@@ -92,14 +92,31 @@ struct ConnectionDiagnosticsTests {
         let multi = UsageStore(defaults: defaults, configuration: primary)
         let candidate = try ProfileDiscovery.candidate(home: other.home, source: "Fixture")
         expect(multi.addProfile(candidate), "second profile added")
-        // Simulate the default CLI switching to the same identity as the added profile.
-        try Data(contentsOf: other.home.appendingPathComponent("auth.json")).write(to: primary.home.appendingPathComponent("auth.json"))
         multi.start()
         try await settle(multi)
+        expect(multi.menuBarSummaries.count == 2, "both connections initially distinct")
+        expect(multi.rename(candidate.id, to: "Work"), "secondary has a user alias")
+        // Simulate the default CLI switching to the same identity as the added profile.
+        try Data(contentsOf: other.home.appendingPathComponent("auth.json")).write(to: primary.home.appendingPathComponent("auth.json"))
+        multi.retryConnection("default")
+        try await settle(multi)
         expect(multi.connectionDiagnostics().count == 2 && multi.connectionDiagnostics().contains(where: { $0.phase == .duplicate }), "duplicate identity still has its own diagnostic entry")
+        for _ in 0..<2 {
+            let summaries = multi.menuBarSummaries
+            expect(summaries.count == 1 && summaries[0].id == candidate.id && summaries[0].percent == 75 &&
+                   summaries[0].warning == nil && summaries[0].name == "Work", "duplicate placeholder cannot shadow healthy usage")
+            expect(multi.orderedAccounts.count == 1 && multi.summaryPercent == summaries[0].percent,
+                   "popover and menu agree after default switches to existing profile")
+            multi.refresh()
+            try await settle(multi)
+        }
         let profileID = multi.registeredProfiles[0].id
         multi.removeProfile(profileID)
         expect(multi.connectionDiagnostics().count == 1 && !multi.canRetryConnection(profileID), "removed profile cannot be diagnosed or retried")
+        multi.retryConnection("default")
+        try await settle(multi)
+        expect(multi.menuBarSummaries.first?.percent == 75 && multi.connectionDiagnostics()[0].phase == .healthy,
+               "default profile resumes when duplicate removed")
         await multi.shutdown()
         expect(CodexFailure.unavailable.diagnosticGuidance.contains("특정할 수 없습니다"), "unknown cause not presented as network outage")
         print("PASS: \(count) connection diagnostic checks (synthetic CLI; real accounts untouched)")

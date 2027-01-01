@@ -209,6 +209,41 @@ struct NotificationSelectionTests {
         await restarted.receive(changed, displayName: "추가", fetchedAt: retry.addingTimeInterval(1), now: retry.addingTimeInterval(1))
         expect(service.sends.count == 10 && service.sends.last!.1.contains("four") && !service.sends.last!.1.contains("two"),
                "a new low in the same account still notifies independently")
+        let scoped = UsageStore(defaults: defaults)
+        scoped.setAllNotificationLimits(true, for: personal.id)
+        scoped.setNotificationLimit(short, enabled: false, for: personal.id)
+        let saved = scoped.preferences.notificationLimitSelections[personal.id]
+        expect(saved == [weekly.selection], "weekly-only scope before muting")
+        scoped.setAccountNotifications(false, for: personal.id)
+        scoped.setAccountNotifications(false, for: "missing")
+        let muted = UsageStore(defaults: defaults)
+        expect(muted.preferences.mutedNotificationAccountIDs == [personal.id] &&
+               muted.accountNotificationsEnabled(work.id), "account mute survives restart in isolation")
+        let observer = UsageNotificationController(defaults: defaults, service: service)
+        observer.observeAccountSettings(in: muted)
+        let recent = account(personal.id, duration: 10080)
+        let start = service.sends.count
+        await observer.receive(recent, displayName: "Personal", fetchedAt: now, now: now, allowedLimits: saved)
+        expect(service.sends.count == start, "muted account suppresses even a returning saved window")
+        await observer.receive(account(work.id), displayName: "Work", fetchedAt: now, now: now)
+        expect(service.sends.count == start + 1, "another account continues to notify")
+        muted.setAccountNotifications(true, for: personal.id)
+        expect(muted.preferences.notificationLimitSelections[personal.id] == saved &&
+               UsageStore(defaults: defaults).accountNotificationsEnabled(personal.id), "unmute retains the user's window choices")
+        await observer.receive(recent, displayName: "Personal", fetchedAt: now, now: now, allowedLimits: saved)
+        expect(service.sends.count == start + 2 && service.sends.last!.1.contains("weekly") &&
+               !service.sends.last!.1.contains("short"), "only the saved window alerts after unmute")
+        muted.setAccountNotifications(false, for: personal.id)
+        muted.setAccountNotifications(true, for: personal.id)
+        await observer.receive(recent, displayName: "Personal", fetchedAt: now, now: now, allowedLimits: saved)
+        expect(service.sends.count == start + 2, "mute never erases low alert deduplication")
+        muted.setAccountNotifications(false, for: personal.id)
+        muted.setAccountNotifications(true, for: personal.id)
+        await observer.receive(account(personal.id, used: 1, end: 330, duration: 10080),
+                               displayName: "Personal", fetchedAt: next, now: next, allowedLimits: saved)
+        expect(service.sends.count == start + 2, "quick mute cycle prevents retrospective reset")
+        await observer.receive(account(work.id, used: 1, end: 330), displayName: "Work", fetchedAt: next, now: next)
+        expect(service.sends.count == start + 3, "other account keeps its reset baseline")
         print("PASS: \(count) account notification window checks (synthetic data and fake service only)")
     }
 }

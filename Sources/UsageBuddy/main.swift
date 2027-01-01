@@ -4,9 +4,11 @@ import Combine
 import Darwin
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var statusItem: NSStatusItem!
     let popover = NSPopover()
+    let shortcuts = SummaryShortcutController()
+    private var shortcutAnchor: NSPanel?
     var store: UsageStore!
     var loginLaunch: LoginLaunchController!
     var usageNotifications: UsageNotificationController!
@@ -21,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var smokeTimer: Timer?
     var previewTimer: Timer?
     var freshnessTimer: Timer?
+    var claudeTimer: Timer?
     var smokeFailed = false
     var smokeOpened = false
     private var smokeWidth: CGFloat?
@@ -79,12 +82,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         let configuration: CodexConfiguration? = isSmoke || isPreview ? nil : .discover()
-        store = UsageStore(defaults: defaults, configuration: configuration)
+        store = UsageStore(defaults: defaults, configuration: configuration, claude: configuration == nil ? nil : .local)
+        usageNotifications.observeAccountSettings(in: store)
         accountLogin = AccountLoginController(configuration: configuration)
         store.onFreshSnapshot = { [weak self] account, fetchedAt in
             guard let self else { return }
             let alias = store.name(for: account)
-            let name = (alias.contains("@") ? "Codex 계정" : alias) + " (" + store.color(for: account.id).title + ")"
+            let name = (alias.contains("@") ? (account.isClaude ? "Claude Code" : "Codex 계정") : alias) + " (" + store.color(for: account.id).title + ")"
             let allowedLimits = store.preferences.notificationLimitSelections[account.id]
             Task { await self.usageNotifications.receive(account, displayName: name, fetchedAt: fetchedAt, allowedLimits: allowedLimits) }
         }
@@ -96,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = NSHostingController(rootView: view)
         controller.sizingOptions = [.preferredContentSize]
         popover.contentViewController = controller
+        popover.delegate = self
         popover.contentSize = NSSize(width: 340, height: 250)
         popover.behavior = isPreview ? .applicationDefined : .transient
         popover.animates = false
@@ -106,11 +111,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         updateStatus()
+        if let window = statusItem.button?.window {
+            NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
+                name: NSWindow.didChangeScreenNotification, object: window)
+        }
         if !isSmoke && !isPreview {
+            shortcuts.start(store: store) { [weak self] in self?.toggleShortcutSummary() }
+            updateStatus()
             sleepObserver = WorkspaceSleepObserver(
                 willSleep: { [weak self] in self?.store.pause() },
                 didWake: { [weak self] in self?.store.resume() })
             store.start()
+            claudeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.store.syncClaude() }
+            }
+            claudeTimer?.tolerance = 1
             freshnessTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateStatus() }
             }
@@ -158,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func screenChanged(_ notification: Notification) {
+        if shortcutAnchor != nil { popover.performClose(nil) }
         updateStatus()
     }
 
@@ -171,15 +187,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let summaries = store.menuBarSummaries
         let window = button.window
         let screen = window?.screen ?? NSScreen.main
+        let automatic = smokeWidth == nil ? MenuBarTitle.automaticStyle(on: screen) : .regular
+        if shortcuts.automaticStyle != automatic { shortcuts.automaticStyle = automatic }
+        let style = store.preferences.menuBarStyle == .automatic ? automatic : store.preferences.menuBarStyle
         let limit = smokeWidth ?? MenuBarTitle.widthLimit(screenWidth: screen?.frame.width ?? 1440,
             topRight: screen?.auxiliaryTopRightArea ?? .zero,
             buttonRight: window?.isVisible == true ? window?.frame.maxX : nil)
         button.image = nil
         button.attributedTitle = MenuBarTitle.make(summaries, showNames: store.preferences.showMenuBarNames,
-            isDemo: store.isDemo, maxWidth: limit)
+            isDemo: store.isDemo, maxWidth: limit, style: style)
         let identification = store.menuBarDescription(for: summaries)
-        button.toolTip = "UsageBuddy\n\(identification)\n\(store.statusMessage)"
+        let shortcut = store.preferences.summaryShortcut
+        let hint = store.isDemo || shortcut == .off ? "" : (shortcuts.failed ? " · 단축키 등록 실패" : " · " + shortcut.title)
+        button.toolTip = "UsageBuddy\(hint)\n\(identification)\n\(store.statusMessage)"
         button.setAccessibilityLabel("UsageBuddy, \(identification)")
+    }
+    // A hidden status item has no usable anchor. Use a temporary, transparent
+    // point on the pointer's screen for the same transient summary.
+    func toggleShortcutSummary() {
+        if popover.isShown { popover.performClose(nil); return }
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        let rect = NSRect(x: area.maxX - 190, y: area.maxY - 8, width: 2, height: 2)
+        let anchor = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        anchor.isOpaque = false
+        anchor.backgroundColor = .clear
+        anchor.hasShadow = false
+        anchor.ignoresMouseEvents = true
+        anchor.level = .statusBar
+        anchor.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        guard let view = anchor.contentView else { return }
+        shortcutAnchor = anchor
+        anchor.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+        if !popover.isShown { clearShortcutAnchor() }
+    }
+    func popoverDidClose(_ notification: Notification) { clearShortcutAnchor() }
+    private func clearShortcutAnchor() {
+        shortcutAnchor?.orderOut(nil)
+        shortcutAnchor = nil
     }
     @objc func togglePopover(_ sender: NSStatusBarButton? = nil) {
         guard let button = sender ?? statusItem?.button else { return }
@@ -194,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.performClose(nil)
         loginLaunch.refresh()
         if settingsWindow == nil {
-            let controller = NSHostingController(rootView: SettingsView(store: store, loginLaunch: loginLaunch, usageNotifications: usageNotifications, manageAccounts: { [weak self] in self?.showAccounts() }, diagnoseConnections: { [weak self] in self?.showDiagnostics() }, initialSection: section))
+            let controller = NSHostingController(rootView: SettingsView(store: store, shortcuts: shortcuts, loginLaunch: loginLaunch, usageNotifications: usageNotifications, manageAccounts: { [weak self] in self?.showAccounts() }, diagnoseConnections: { [weak self] in self?.showDiagnostics() }, initialSection: section))
             let window = NSWindow(contentViewController: controller)
             window.title = "UsageBuddy 설정"
             window.styleMask = [.titled, .closable]
@@ -241,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .applicationName: "UsageBuddy",
             .applicationVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "개발 빌드",
             .version: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
-            .credits: NSAttributedString(string: "Codex 구독 한도를 위한 macOS 메뉴바 앱\n공식 Codex CLI로 조회합니다.")
+            .credits: NSAttributedString(string: "Codex와 Claude Code 구독 한도를 위한\nmacOS 메뉴바 앱")
         ])
     }
     private func check(_ condition: Bool, _ label: String) {
@@ -274,6 +323,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateStatus()
         check(statusItem.button?.title.contains("76%") == true, "second-account-summary")
         check(store.menuBarSummaries.count == 2 && statusItem.button?.title.contains("32%") == true, "all-account-values")
+        smokeWidth = 24
+        updateStatus()
+        if let button = statusItem.button {
+            check(button.title == "\u{fffc}" && ceil(button.attributedTitle.size().width) <= 24 &&
+                  button.toolTip?.contains("32%") == true && button.toolTip?.contains("76%") == true,
+                  "notch-recovery-icon-keeps-details")
+        } else { check(false, "notch-recovery-icon-keeps-details") }
         smokeWidth = 110
         updateStatus()
         check(statusItem.button?.title.contains("32%") == true && statusItem.button?.title.contains("+1") == true, "narrow-menu-count")
@@ -290,6 +346,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         check(store.selectLimit("weekly", for: "demo-work"), "select-weekly-window")
         updateStatus()
         check(statusItem.button?.title.contains("44%") == true && statusItem.button?.toolTip?.contains("7일") == true, "weekly-summary-and-tooltip")
+        let allWindows = statusItem.button?.toolTip ?? ""
+        check(allWindows.contains("▸ 7일 · 사용 44% · 잔여 56%") &&
+              allWindows.contains("5시간 · 사용 76% · 잔여 24%") &&
+              allWindows.components(separatedBy: "초기화 예정").count == 5, "all-window-tooltip")
         let windowRestored = UsageStore(defaults: defaults)
         check(windowRestored.menuBarLimit(for: windowRestored.accounts[1])?.id == "weekly", "window-selection-reload")
         check(store.selectLimit(nil, for: "demo-work"), "automatic-window-restore")
@@ -326,6 +386,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         check(store.menuBarSummaries.allSatisfy { statusItem.button?.title.contains($0.name) == true }, "menu-names-restored")
         check(statusItem.button?.toolTip?.contains("디자인 작업") == true &&
               statusItem.button?.accessibilityLabel()?.contains("디자인 작업") == true, "menu-details-restored")
+        store.setMenuBarStyle(.compact)
+        updateStatus()
+        let compact = statusItem.button?.title ?? ""
+        check(compact.contains("76") && compact.contains("32") && !compact.contains("%") &&
+              !compact.contains("디자인"), "compact-title")
+        store.setMenuBarStyle(.rings)
+        updateStatus()
+        check(statusItem.button?.title.filter { $0 == "\u{fffc}" }.count == 2 &&
+              statusItem.button?.toolTip?.contains("76%") == true, "ring-title-and-details")
+        store.setMenuBarStyle(.automatic)
         store.moveAccount("demo-work", by: -1)
         updateStatus()
         check(store.menuBarSummaries.map(\.id) == ["demo-work", "demo-personal"], "reordered-summaries")
@@ -345,6 +415,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.button?.performClick(nil)
         check(popover.isShown, "status-button-reopen")
         popover.performClose(nil)
+        toggleShortcutSummary()
+        check(popover.isShown && shortcutAnchor?.isVisible == true, "shortcut-summary-independent-anchor")
+        toggleShortcutSummary()
+        check(!popover.isShown && shortcutAnchor == nil, "shortcut-summary-dismiss")
         print("ui-smoke=\(smokeFailed ? "FAIL" : "PASS")")
         if smokeFailed {
             applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
@@ -384,10 +458,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) {
         smokeTimer?.invalidate()
+        shortcuts.stop()
+        clearShortcutAnchor()
         previewTimer?.invalidate()
         freshnessTimer?.invalidate()
+        claudeTimer?.invalidate()
         observer?.cancel()
         NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeScreenNotification, object: nil)
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
         activationObserver = nil
         sleepObserver?.stop()

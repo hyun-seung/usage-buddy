@@ -169,6 +169,11 @@ func runTests() {
     expect(legacy.name(for: legacy.selectedAccount) == "기존 이름", "old settings preserve aliases")
     expect(legacy.preferences.mode == .used, "old settings preserve display mode")
     expect(legacy.preferences.menuBarMode == .all, "old settings migrate to show all")
+    expect(legacy.preferences.menuBarStyle == .automatic && legacy.preferences.summaryShortcut == .optionU, "legacy presentation defaults")
+    legacy.setMenuBarStyle(.rings)
+    legacy.setSummaryShortcut(.off)
+    let presentation = UsageStore(defaults: defaults).preferences
+    expect(presentation.menuBarStyle == .rings && presentation.summaryShortcut == .off && presentation.mode == .used, "restore layout and shortcut independently")
     expect(legacy.preferences.showMenuBarNames, "old settings preserve visible names")
     expect(legacy.preferences.limitSelections.isEmpty, "old settings use automatic windows")
     expect(legacy.preferences.accountOrder.isEmpty && legacy.preferences.hiddenAccountIDs.isEmpty, "old settings keep all visible and default order")
