@@ -24,8 +24,42 @@ private struct BuddyLevel: View, Animatable {
     }
 }
 
-struct MenuView: View {
+private struct SummaryBuddy: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject var store: UsageStore
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            badge(at: context.date)
+        }
+    }
+
+    private func badge(at date: Date) -> some View {
+        let rows = store.menuBarSummaries(now: date)
+        let lowest = MenuBarSummary.lowestRemaining(in: rows, mode: store.preferences.mode)
+        let level: Double = lowest?.value ?? -1
+        let character: BuddyCharacter = lowest?.row.character ?? .duck
+        let identity: String
+        let hint: String
+        if let (row, value) = lowest {
+            identity = "\(row.id):\(row.limitLabel)"
+            hint = "표시 계정 중 최소 잔여 · \(row.name) · \(row.limitLabel) · \(QuotaPercent.text(value))"
+        } else {
+            identity = "unavailable"
+            hint = "표시 계정의 잔여 한도를 확인할 수 없습니다"
+        }
+        let animation: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.45)
+        return BuddyLevel(character: character, value: level)
+            .frame(width: 26, height: 26)
+            .animation(animation, value: level)
+            .id(identity)
+            .help(hint)
+            .accessibilityElement()
+            .accessibilityLabel(hint)
+    }
+}
+
+struct MenuView: View {
     @ObservedObject var store: UsageStore
     let settings: () -> Void
     let about: () -> Void
@@ -36,18 +70,7 @@ struct MenuView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                TimelineView(.periodic(from: .now, by: 30)) { context in
-                    let lowest = MenuBarSummary.lowestRemaining(in: store.menuBarSummaries(now: context.date),
-                                                                 mode: store.preferences.mode)
-                    let hint = lowest.map {
-                        "표시 계정 중 최소 잔여 · " + $0.row.name + " · " + $0.row.limitLabel + " · " + QuotaPercent.text($0.value)
-                    } ?? "표시 계정의 잔여 한도를 확인할 수 없습니다"
-                    BuddyLevel(character: lowest?.row.character ?? .duck, value: lowest?.value ?? -1)
-                        .frame(width: 26, height: 26)
-                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: lowest?.value)
-                        .id(lowest.map { $0.row.id + ":" + $0.row.limitLabel })
-                        .help(hint).accessibilityElement().accessibilityLabel(hint)
-                }
+                SummaryBuddy(store: store)
                 Text("UsageBuddy").font(.system(size: 14, weight: .semibold))
                 Spacer()
                 Button {
