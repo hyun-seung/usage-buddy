@@ -29,7 +29,7 @@ struct MenuBarTitleChecks {
         expect(MenuBarStyle.automatic.resolved(builtIn: true, width: 1800) == .compact, "built-in screen at high scaling")
         expect(MenuBarStyle.automatic.resolved(builtIn: false, width: 1440) == .compact, "narrow external")
         expect(MenuBarStyle.automatic.resolved(builtIn: false, width: 1920) == .regular, "wide external")
-        for style in [MenuBarStyle.regular, .compact, .rings] {
+        for style in [MenuBarStyle.regular, .compact, .rings, .characters] {
             expect(style.resolved(builtIn: true, width: 1200) == style, "manual choice overrides screen")
         }
         func render(_ rows: [MenuBarSummary], _ style: MenuBarStyle, width: CGFloat = 360) -> NSAttributedString {
@@ -40,11 +40,34 @@ struct MenuBarTitleChecks {
         let tight = render(pair, .compact)
         expect(!tight.string.contains("%") && !tight.string.contains("계정") &&
                tight.string.contains("32") && tight.string.contains("76"), "short numeric values")
+        let characters = render(pair, .characters)
+        expect(characters.string == render(pair, .rings).string, "one character per account")
+        expect(MenuBarSummary.lowestRemaining(in: pair, mode: .remaining)?.value == 32, "lowest remaining")
+        expect(MenuBarSummary.lowestRemaining(in: pair, mode: .used)?.value == 24, "used mode still tracks remaining")
+        expect(MenuBarSummary.lowestRemaining(in: [row(1, nil), row(2, .nan), row(3, 0, warning: true)],
+                                               mode: .remaining) == nil, "unknown and stale are not zero")
+        expect(MenuBarSummary.lowestRemaining(in: [row(1, 0), row(2, 100)], mode: .remaining)?.value == 0,
+               "known zero is retained")
+        func yellowPixels(_ value: Double?, _ character: BuddyCharacter = .duck) -> Int {
+            let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
+            let c = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+                              space: rgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            BuddyIcon.draw(in: c, size: 64, style: .level(value), character: character)
+            let pixels = c.data!.assumingMemoryBound(to: UInt8.self)
+            return stride(from: 0, to: 64 * 256, by: 4).filter {
+                pixels[$0] > 240 && pixels[$0 + 1] > 200 && pixels[$0 + 2] < 140
+            }.count
+        }
+        for character in BuddyCharacter.allCases {
+            let levels = [0.0, 10, 25, 50, 75, 90, 100].map { yellowPixels($0, character) }
+            expect(levels[0] == 0 && zip(levels, levels.dropFirst()).allSatisfy { $0 < $1 }, "buddy drains with quota")
+        }
+        expect(yellowPixels(nil) == 0 && yellowPixels(.nan) == 0, "no fake fill for unavailable data")
         let rings = render(pair, .rings)
         expect(rings.string.filter { $0 == "\u{fffc}" }.count == 2 && !rings.string.contains("32"), "two ring attachments")
         expect(rings.size().width < tight.size().width && tight.size().width < render(pair, .regular).size().width,
                "compact and ring titles each save space")
-        print("Sample title widths:", [MenuBarStyle.regular, .compact, .rings].map { ceil(render(pair,$0).size().width) })
+        print("Sample title widths:", [MenuBarStyle.regular, .compact, .rings, .characters].map { ceil(render(pair,$0).size().width) })
         let boundaries = [row(1,0.2), row(2,99.9), row(3,nil,warning:true)]
         let values = render(boundaries, .compact).string
         expect(values.contains("<1") && values.contains(">99") && values.contains("—"), "tiny and missing compact values")
@@ -62,12 +85,12 @@ struct MenuBarTitleChecks {
         expect(title([], 110) == "\u{fffc}", "empty state keeps recovery icon")
         expect(title(pair, 110, demo: true).hasSuffix(" · 예시"), "sample remains identified")
         let crowded = (0..<64).map { row($0, 100, warning: true) }
-        for style in [MenuBarStyle.compact, .rings] {
+        for style in [MenuBarStyle.compact, .rings, .characters] {
             expect(render(crowded, style, width: 110).string.contains("+"), "overflow visible")
             expect(render(crowded, style, width: 110).string.hasSuffix(" \u{fffc}"), "overflow warning")
             expect(render([], style).string == "\u{fffc}", "empty recovery icon")
         }
-        for style in [MenuBarStyle.regular, .compact, .rings] {
+        for style in [MenuBarStyle.regular, .compact, .rings, .characters] {
             for rows in [[], [row(1, 100)], pair, boundaries, crowded] {
                 for width in [14, 18, 24, 32, 42, 54, 72, 85, 99, 109] {
                     let result = render(rows, style, width: CGFloat(width))

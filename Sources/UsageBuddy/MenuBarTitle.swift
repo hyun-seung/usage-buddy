@@ -36,6 +36,20 @@ enum MenuBarTitle {
         icon.isTemplate = false
         return icon
     }
+    private static func buddy(_ summary: MenuBarSummary) -> NSImage {
+        let percent = summary.percent
+        let character = summary.character
+        let background = summary.color.nsColor.withAlphaComponent(1).cgColor
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            BuddyIcon.draw(in: context, size: 16, style: .level(percent), character: character,
+                           background: background, compact: true)
+            return true
+        }
+        image.isTemplate = false
+        return image
+    }
+
     // macOS doesn't publish the free space between other menu extras. Bound
     // our share of the screen, and respect the notch when the anchor is known.
     private static let recoveryIconWidth: CGFloat = 14
@@ -83,10 +97,10 @@ enum MenuBarTitle {
             let prefix = NSMutableAttributedString()
             for (index, summary) in summaries.enumerated() {
                 if index > 0 {
-                    prefix.append(text(style == .regular ? (named ? "  ·  " : " · ") : (style == .rings ? " " : "  ")))
+                    prefix.append(text(style == .regular ? (named ? "  ·  " : " · ") : (style == .compact ? "  " : " ")))
                 }
-                if style == .rings {
-                    prefix.append(image(ring(summary), size: 16))
+                if style == .rings || style == .characters {
+                    prefix.append(image(style == .rings ? ring(summary) : buddy(summary), size: 16))
                 } else {
                     prefix.append(image(summary.color.symbolImage(summary.symbol), size: 13))
                     if named { prefix.append(text(" " + summary.name)) }

@@ -21,13 +21,14 @@ enum QuotaPercent {
 }
 
 enum MenuBarStyle: String, Codable, CaseIterable {
-    case automatic, regular, compact, rings
+    case automatic, regular, compact, rings, characters
     var title: String {
         switch self {
         case .automatic: "자동"
         case .regular: "일반"
         case .compact: "컴팩트"
         case .rings: "원형 게이지"
+        case .characters: "캐릭터"
         }
     }
     func resolved(builtIn: Bool, width: Double) -> Self {
@@ -60,7 +61,16 @@ struct MenuBarSummary: Identifiable {
     let color: AccountColor
     let limitLabel: String
     let warning: String?
+    var character: BuddyCharacter = .duck
     var valueText: String { QuotaPercent.text(percent) }
+
+    static func lowestRemaining(in summaries: [Self], mode: DisplayMode) -> (row: Self, value: Double)? {
+        summaries.compactMap { row -> (row: Self, value: Double)? in
+            guard row.warning == nil, let percent = row.percent, percent.isFinite,
+                  (0...100).contains(percent) else { return nil }
+            return (row, mode == .remaining ? percent : 100 - percent)
+        }.min { $0.value < $1.value }
+    }
 }
 
 struct UsageLimit: Identifiable, Sendable {
@@ -185,6 +195,7 @@ struct Preferences: Codable, Equatable {
     var selectedAccountID = "demo-personal"
     var aliases: [String: String] = [:]
     var icons: [String: String] = [:]
+    var characters: [String: String] = [:]
     var profiles: [CodexProfile] = []
     var menuBarMode: MenuBarMode = .all
     var menuBarStyle: MenuBarStyle = .automatic
@@ -201,7 +212,7 @@ struct Preferences: Codable, Equatable {
     var defaultProfileDisconnected = false
 
     private enum CodingKeys: String, CodingKey {
-        case mode, selectedAccountID, aliases, icons, profiles, menuBarMode, showMenuBarNames, iconColors
+        case mode, selectedAccountID, aliases, icons, characters, profiles, menuBarMode, showMenuBarNames, iconColors
         case menuBarStyle, summaryShortcut
         case limitSelections, lowestRemainingAccountIDs, accountOrder, hiddenAccountIDs
         case notificationLimitSelections, mutedNotificationAccountIDs, defaultProfileDisconnected
@@ -214,6 +225,7 @@ struct Preferences: Codable, Equatable {
         aliases = try container.decode([String: String].self, forKey: .aliases)
         // Keep preferences from versions before account icons were introduced.
         icons = try container.decodeIfPresent([String: String].self, forKey: .icons) ?? [:]
+        characters = try container.decodeIfPresent([String: String].self, forKey: .characters) ?? [:]
         profiles = try container.decodeIfPresent([CodexProfile].self, forKey: .profiles) ?? []
         menuBarMode = try container.decodeIfPresent(MenuBarMode.self, forKey: .menuBarMode) ?? .all
         menuBarStyle = try container.decodeIfPresent(MenuBarStyle.self, forKey: .menuBarStyle) ?? .automatic
@@ -381,6 +393,7 @@ final class UsageStore: ObservableObject {
         restored.accountOrder = restored.accountOrder.filter { isValidID($0) && orderedIDs.insert($0).inserted }
         restored.hiddenAccountIDs = restored.hiddenAccountIDs.filter(isValidID)
         restored.mutedNotificationAccountIDs = restored.mutedNotificationAccountIDs.filter(isValidID)
+        restored.characters = restored.characters.filter { isValidID($0.key) && BuddyCharacter(rawValue: $0.value) != nil }
         restored.icons = restored.icons.filter { isValidID($0.key) && AccountIcon(rawValue: $0.value) != nil }
         restored.iconColors = restored.iconColors.filter { isValidID($0.key) && AccountColor(rawValue: $0.value) != nil }
         restored.limitSelections = restored.limitSelections.filter {
@@ -609,7 +622,8 @@ final class UsageStore: ObservableObject {
             }
             return MenuBarSummary(id: account.id, name: unique, symbol: icon(for: account),
                                   percent: preferences.mode.percent(used: limit?.usedPercent), color: color(for: account.id),
-                                  limitLabel: limit?.selectionTitle ?? (failureWithoutSnapshot == nil ? "구간 미제공" : "한도 미확인"), warning: warning)
+                                  limitLabel: limit?.selectionTitle ?? (failureWithoutSnapshot == nil ? "구간 미제공" : "한도 미확인"), warning: warning,
+                                  character: character(for: account.id))
         }
     }
     func menuBarDescription(for summaries: [MenuBarSummary], now: Date = Date()) -> String {
@@ -620,7 +634,8 @@ final class UsageStore: ObservableObject {
             if preferences.showMenuBarNames {
                 label = account.map { name(for: $0) } ?? summary.name
             } else {
-                let icon = AccountIcon(rawValue: summary.symbol)?.title ?? "아이콘"
+                let icon = preferences.menuBarStyle == .characters ? summary.character.title
+                    : AccountIcon(rawValue: summary.symbol)?.title ?? "아이콘"
                 label = "\(summary.name) · \(icon)"
             }
             let plan = isDemo ? "" : " · \(account?.planTitle ?? "플랜 미확인")"
@@ -683,6 +698,16 @@ final class UsageStore: ObservableObject {
     }
     func name(for account: UsageAccount) -> String { preferences.aliases[account.id] ?? account.defaultName }
     func icon(for account: UsageAccount) -> String { preferences.icons[account.id] ?? account.symbol }
+    func character(for id: String) -> BuddyCharacter {
+        if let raw = preferences.characters[id], let choice = BuddyCharacter(rawValue: raw) { return choice }
+        return .duck
+    }
+    @discardableResult
+    func setCharacter(_ character: BuddyCharacter, for id: String) -> Bool {
+        guard accounts.contains(where: { $0.id == id }) else { return false }
+        preferences.characters[id] = character.rawValue
+        return true
+    }
     func color(for id: String) -> AccountColor {
         if let stored = preferences.iconColors[id], let color = AccountColor(rawValue: stored) { return color }
         let index = displayAccounts.firstIndex(where: { $0.id == id }) ?? 0

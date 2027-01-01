@@ -29,6 +29,7 @@ CodexBar, Paseo, Node.js, 외부 Swift 패키지를 필수 의존성으로 추�
 | `LoginLaunch.swift` | SMAppService와 로그인 시 자동 실행 상태 |
 | `AccountAppearance.swift` | 계정별 아이콘·색상 렌더링 |
 | `MenuBarTitle.swift` | 화면별 너비 계산, 제목 실측, 원형 게이지, 계정 축약과 경고 표시 |
+| `BuddyIcon.swift` | 앱 아이콘과 오리·토끼·곰의 비율별 수면 그리기 |
 | `SummaryShortcut.swift` | 선택한 요약 단축키의 등록·변경·해제와 등록 실패 안내 |
 | `ClaudeBridge.swift` / `Sources/ClaudeStatus/main.swift` | Claude Code 상태줄 등록과 해제, 입력 검증, 최근 한도 파일 기록·읽기 |
 | `Tests/` | 모델·합성 RPC·fake OS 서비스 검사, 별도 실계정 검사 진입점 |
@@ -92,7 +93,7 @@ UsageBuddy 소유 계정은 독립된 Codex 프로필에서 공식 CLI가 로그
 | 서버·Docker 없음 | 요구사항 확정 | 로컬 HUD에 불필요 |
 | 공식 Codex app-server stdio | 기존 프로필 조회에 채택 | 단일·서로 다른 2계정 실조회 확인 |
 | 독립 프로필 + native 인증 관리 | 검증 후보 | 계정 격리와 갱신 소유권 |
-| 최소 OS·배포·성능 목표 | 미결 | 실행 검증과 실측 필요 |
+| OS·배포 | macOS 14 대상, 범용 DMG | [배포 절차](distribution.md), 실제 macOS 14·Intel 실행과 공증 검증 필요 |
 
 ## 알림과 로컬 저장
 

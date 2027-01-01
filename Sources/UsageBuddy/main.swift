@@ -395,6 +395,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updateStatus()
         check(statusItem.button?.title.filter { $0 == "\u{fffc}" }.count == 2 &&
               statusItem.button?.toolTip?.contains("76%") == true, "ring-title-and-details")
+        store.setMenuBarStyle(.characters)
+        updateStatus()
+        check(statusItem.button?.title.filter { $0 == "\u{fffc}" }.count == 2 &&
+              statusItem.button?.toolTip?.contains("76%") == true, "character-title-and-details")
         store.setMenuBarStyle(.automatic)
         store.moveAccount("demo-work", by: -1)
         updateStatus()

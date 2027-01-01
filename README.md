@@ -1,10 +1,12 @@
+<img src="docs/assets/app-icon.png" width="86" align="right" alt="UsageBuddy 앱 아이콘">
+
 # UsageBuddy
 
 **Mac 메뉴바에서 여러 Codex 계정의 잔여 한도와 초기화 시각을 한눈에 확인하세요.**
 
-현재 개발 버전은 **0.7.1 (빌드 12)**입니다. [변경 내역](CHANGELOG.md)
+현재 개발 버전은 **0.8.0 (빌드 13)**입니다. [변경 내역](CHANGELOG.md)
 
-작은 화면에서는 계정별 숫자나 원형 게이지로 공간을 아끼고, 메뉴바가 가려지면 **⌥ U**로 요약을 열 수 있습니다.
+작은 화면에서는 계정별 숫자나 원형 게이지, 오리·토끼·곰 캐릭터로 공간을 아끼고, 메뉴바가 가려지면 **⌥ U**로 요약을 열 수 있습니다.
 계정마다 알림을 받을 한도 구간을 고를 수 있습니다. [Claude Code 상태줄 연결](#claude-code-연결)은 실험 기능입니다.
 
 <p align="center">
@@ -56,13 +58,14 @@ Claude Code가 제공한 5시간·7일 구간만 표시합니다. 이메일 정�
 ### 메뉴바 표시
 
 <p align="center">
-  <img src="docs/assets/display-preview.png" width="460" alt="메뉴바 표시 설정에서 자동 모드를 선택해 두 계정이 아이콘과 숫자 68, 24로 표시되는 예시">
+  <img src="docs/assets/display-preview.png" width="460" alt="오리·토끼·곰의 잔여 한도가 100%에서 0%로 줄면서 노란 수면이 내려가는 예시">
 </p>
 
 **설정 → 메뉴바 표시**에서 미리보기를 보며 표시 방식을 고르세요. 기본값인 **자동**은 Mac 내장 화면과 가로 폭 1440pt 이하인 화면에서 컴팩트로, 더 넓은 외부 화면에서 일반으로 표시합니다.
 
 - **일반**은 아이콘과 퍼센트를 표시하고 계정 이름 표시 설정을 따릅니다.
 - **컴팩트**는 아이콘과 숫자만 표시합니다. 예를 들어 잔여 기준에서 `68`은 68%가 남았다는 뜻입니다.
+- **캐릭터**를 선택하면 같은 화면에서 계정별로 오리·토끼·곰을 고를 수 있습니다. 잔여 기준에서는 한도가 줄수록 노란 부분이 내려갑니다. 사용량 기준에서는 쓴 만큼 차오릅니다. 계정 색상과 기존 아이콘은 유지됩니다.
 - **원형 게이지**는 계정 색상별로 선택한 기준의 비율을 그립니다. 가운데 선은 수치 미제공을 의미합니다.
 
 메뉴바가 가려져도 **⌥ U**로 포인터가 있는 화면 오른쪽 위에서 요약을 열고 닫을 수 있습니다. 키보드 입력이나 다른 앱과 겹치면 같은 설정 화면에서 **⌃ ⌥ U**로 바꾸거나 끄세요.
@@ -100,7 +103,7 @@ sh scripts/build-app.sh
 
 생성된 `.build/UsageBuddy.app`을 Finder에서 실행합니다. 계속 사용할 앱은 응용 프로그램 폴더에 복사한 뒤 그 위치에서 실행하고 자동 실행 옵션을 설정하세요.
 빌드 스크립트는 설치본을 자동으로 덮어쓰거나 자동 실행을 등록하지 않습니다.
-로컬 ad-hoc 서명으로 빌드하며 정식 서명·공증·배포 패키지는 아직 제공하지 않습니다.
+개발 빌드는 로컬 서명을 사용합니다. 공개용 Developer ID 서명과 Apple 공증은 아직 완료하지 않았습니다.
 앱 버전은 `VERSION`, 빌드 번호는 `BUILD_NUMBER`에서 관리합니다. 정보 화면과 Codex 클라이언트 식별 버전은 빌드된 번들의 값을 사용합니다.
 기능 묶음을 배포할 때 버전/빌드 번호를 명시적으로 올리고 [변경 내역](CHANGELOG.md)을 함께 갱신합니다.
 
@@ -111,6 +114,16 @@ sh scripts/build-app.sh
 .build/UsageBuddy.app/Contents/MacOS/UsageBuddy --preview --settings-tab display
 .build/UsageBuddy.app/Contents/MacOS/UsageBuddy --preview --preview-diagnostics
 ```
+
+### 설치 파일 만들기
+
+```sh
+sh scripts/package-dmg.sh --local
+```
+
+Apple Silicon과 Intel 실행 파일을 함께 담은 **로컬 검증용 DMG**와 SHA-256 체크섬을 `.build/dist/`에 생성합니다. 앱과 보조 실행 파일은 macOS 14 이상을 대상으로 빌드합니다. 사용하려는 서비스의 공식 CLI는 별도로 설치해야 합니다.
+
+`-local.dmg`는 공증을 받지 않아 다른 Mac에서 실행이 차단될 수 있습니다. [설치·수동 업데이트·공증 절차](docs/distribution.md)를 참고하세요.
 
 ## 테스트와 현재 검증 범위
 
@@ -139,7 +152,7 @@ sh scripts/test-refresh-stability.sh --minutes 60
 - 가상 계정의 부족·초기화 테스트 알림 한 건을 실제 macOS에 전송해 알림 센터 도착과 중복 억제를 확인했습니다.
 - Claude Code는 가상 상태줄 입력과 설치본의 첫 응답 대기 표시를 확인했습니다. 실제 구독 한도 수신은 미검증입니다.
 - 미완료: 새 브라우저 로그인 실환경 왕복, 장시간 native 인증 갱신 충돌, 노치/모니터별 UI, 실제 초기화 후 OS 배너 전달, CLI 포함 여러 날의 자원 사용량 관측.
-- 최소 지원 macOS는 아직 확정하지 않았습니다. 메뉴바 자동 숨김·전체 화면 표시는 macOS 설정을 따릅니다.
+- 실제 macOS 14 및 Intel Mac에서의 동작은 추가 검증이 필요합니다. 메뉴바 자동 숨김·전체 화면 표시는 macOS 설정을 따릅니다.
 - 독립 HUD·추가 서비스·사용량 히스토리는 후속 범위입니다.
 
 세부 결과와 제한은 [기술 검증 기록](docs/technical-validation.md)에 구분합니다.
@@ -159,6 +172,7 @@ native CLI의 자동 토큰 갱신까지 금지하는 것은 아니며 다른 �
 
 | 사용자 안내 | 설계·검증 |
 | --- | --- |
+| [설치와 업데이트](docs/distribution.md) | [배포 전 검사](docs/distribution.md#공개-전-확인) |
 | [메뉴바와 설정](docs/menubar-ui.md) | [요구사항](docs/requirements.md) |
 | [복수 계정·이메일·별명](docs/multi-account.md) | [아키텍처](docs/architecture.md) |
 | [부족·초기화 알림](docs/notifications.md) | [Codex·Claude 연결과 인증](docs/providers.md) |

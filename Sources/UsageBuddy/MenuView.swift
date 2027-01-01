@@ -3,7 +3,29 @@ import SwiftUI
 // Use the property-wrapper type explicitly: this CLT SDK also exports a State macro.
 private typealias ViewState<Value> = SwiftUI.State<Value>
 
+private struct BuddyLevel: View, Animatable {
+    var character: BuddyCharacter = .duck
+    var background: CGColor? = nil
+    nonisolated var value: Double
+    nonisolated var animatableData: Double {
+        get { value }
+        set { value = newValue }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            context.withCGContext { graphics in
+                graphics.translateBy(x: 0, y: size.height)
+                graphics.scaleBy(x: 1, y: -1)
+                BuddyIcon.draw(in: graphics, size: size.width, style: .level(value < 0 ? nil : value),
+                               character: character, background: background, compact: true)
+            }
+        }
+    }
+}
+
 struct MenuView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var store: UsageStore
     let settings: () -> Void
     let about: () -> Void
@@ -14,7 +36,18 @@ struct MenuView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "chart.bar.xaxis").foregroundStyle(.secondary)
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    let lowest = MenuBarSummary.lowestRemaining(in: store.menuBarSummaries(now: context.date),
+                                                                 mode: store.preferences.mode)
+                    let hint = lowest.map {
+                        "표시 계정 중 최소 잔여 · " + $0.row.name + " · " + $0.row.limitLabel + " · " + QuotaPercent.text($0.value)
+                    } ?? "표시 계정의 잔여 한도를 확인할 수 없습니다"
+                    BuddyLevel(character: lowest?.row.character ?? .duck, value: lowest?.value ?? -1)
+                        .frame(width: 26, height: 26)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: lowest?.value)
+                        .id(lowest.map { $0.row.id + ":" + $0.row.limitLabel })
+                        .help(hint).accessibilityElement().accessibilityLabel(hint)
+                }
                 Text("UsageBuddy").font(.system(size: 14, weight: .semibold))
                 Spacer()
                 Button {
@@ -160,7 +193,13 @@ private struct CompactAccountView: View {
             let color = store.color(for: account.id).swiftUIColor
             VStack(spacing: 6) {
                 HStack(spacing: 8) {
-                    Image(systemName: store.icon(for: account)).foregroundStyle(color).frame(width: 18)
+                    if store.preferences.menuBarStyle == .characters {
+                        BuddyLevel(character: store.character(for: account.id),
+                                   background: store.color(for: account.id).nsColor.cgColor, value: percent ?? -1)
+                            .frame(width: 18, height: 18).accessibilityHidden(true)
+                    } else {
+                        Image(systemName: store.icon(for: account)).foregroundStyle(color).frame(width: 18)
+                    }
                     Text(store.name(for: account)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                         .help(account.email ?? store.name(for: account))
                     Spacer(minLength: 8)
@@ -638,6 +677,11 @@ struct SettingsView: View {
                     Text(styleHint(style)).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if style == .characters {
+                    ForEach(store.orderedAccounts) { account in
+                        characterRow(account)
+                    }
+                }
                 Divider()
                 VStack(alignment: .leading, spacing: 11) {
                     HStack {
@@ -681,11 +725,36 @@ struct SettingsView: View {
         }
     }
 
+    private func characterRow(_ account: UsageAccount) -> some View {
+        HStack {
+            Text(store.name(for: account)).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            ForEach(BuddyCharacter.allCases, id: \.self) { character in
+                let selected = store.character(for: account.id) == character
+                Button {
+                    store.setCharacter(character, for: account.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        BuddyLevel(character: character, background: store.color(for: account.id).nsColor.cgColor, value: 100)
+                            .frame(width: 22, height: 22)
+                        Text(character.title).font(.caption)
+                    }
+                    .padding(5)
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(store.name(for: account)) \(character.title)")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
     private func styleHint(_ style: MenuBarStyle) -> String {
         switch style {
         case .automatic: "내장 화면과 폭이 좁은 화면에서는 컴팩트로, 넓은 외부 화면에서는 일반으로 표시합니다."
         case .regular: "아이콘과 퍼센트를 표시합니다. 공간이 좁으면 이름부터 생략하고 나머지 계정은 +숫자로 묶습니다."
         case .compact: "계정 아이콘과 숫자만 표시합니다. 1% 미만은 <1로 표시합니다."
+        case .characters: "계정 색상 위에 노란색으로 선택한 비율을 채웁니다. 가운데 선은 값이 없다는 뜻입니다."
         case .rings: "계정 색상으로 비율을 표시합니다. 가운데 선은 값이 없다는 뜻입니다. 마우스를 올리면 수치를 볼 수 있습니다."
         }
     }
