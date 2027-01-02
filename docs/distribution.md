@@ -2,7 +2,9 @@
 
 0.8.0(빌드 13)부터 Apple Silicon과 Intel용 실행 파일을 한 DMG에 담습니다. 빌드 대상은 macOS 14 이상입니다. macOS 14 기기와 실제 Intel Mac에서의 호환성은 아직 확인하지 않았습니다.
 
-**현재 제공 범위는 로컬 검증용 빌드입니다.** `-local.dmg`는 이 Mac에서 만든 임시 서명을 사용합니다. 다른 Mac에서 Gatekeeper가 실행을 차단할 수 있습니다. 공개 다운로드에는 아래의 Developer ID 서명과 Apple 공증을 마친 파일을 사용합니다.
+**[0.8.0 사전 릴리스](https://github.com/hyun-seung/usage-buddy/releases/tag/v0.8.0)는 로컬 서명 빌드입니다.** `-local.dmg`는 임시 서명(ad hoc)을 사용하며 다른 Mac에서 실행이 차단될 수 있습니다. 함께 제공하는 소스 ZIP으로 직접 빌드할 수 있습니다. 이번 릴리스에는 Developer ID 서명과 Apple 공증을 적용하지 않았습니다. [다운로드와 설치](../README.md#다운로드와-설치)를 참고하세요.
+
+태그 `v0.8.0`, DMG와 소스 ZIP은 검증된 앱 소스 커밋 `5c016ec2fea705132097a9dcda1ee2f10ebe66e8` 기준입니다. 이후 `main`의 설치 안내 변경은 해당 파일에 소급 포함되지 않습니다.
 
 ## 설치와 수동 업데이트
 
@@ -68,7 +70,7 @@ cp .build/UsageBuddy.iconset/icon_128x128.png docs/assets/app-icon.png
 - 서명 식별자 전체를 `DEVELOPER_ID_APPLICATION`, 키체인 프로필 이름을 `NOTARY_PROFILE` 환경 변수로 제공한 뒤 제출 시점에만 `sh scripts/package-dmg.sh --notarize`를 실행합니다.
 - 스크립트는 타임스탬프를 포함해 보조 프로그램, 앱, DMG를 서명합니다. Apple이 수락하면 DMG에 티켓을 첨부하고 검증합니다. Gatekeeper 평가와 패키지 검사를 마친 뒤 최종 파일의 체크섬을 생성합니다. 인증서가 없거나 검증이 실패하면 로컬 서명으로 대체하지 않습니다.
 
-## 공개 전 확인
+## 정식 서명 배포 전 확인
 
 - [ ] 배포할 커밋의 테스트와 CI가 모두 통과하고 앱 버전·변경 내역이 일치한다.
 - [ ] Developer ID 서명과 공증을 마친 파일에서 `xcrun stapler validate`와 Gatekeeper 평가가 통과한다.

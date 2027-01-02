@@ -4,7 +4,7 @@
 
 **Mac 메뉴바에서 여러 Codex 계정의 잔여 한도와 초기화 시각을 한눈에 확인하세요.**
 
-현재 개발 버전은 **0.8.0 (빌드 13)**입니다. [변경 내역](CHANGELOG.md)
+현재 버전은 **0.8.0 (빌드 13)**입니다. [다운로드 · 사전 릴리스](https://github.com/hyun-seung/usage-buddy/releases/tag/v0.8.0) · [변경 내역](CHANGELOG.md)
 
 작은 화면에서는 계정별 숫자나 원형 게이지, 오리·토끼·곰 캐릭터로 공간을 아끼고, 메뉴바가 가려지면 **⌥ U**로 요약을 열 수 있습니다.
 계정마다 알림을 받을 한도 구간을 고를 수 있습니다. [Claude Code 상태줄 연결](#claude-code-연결)은 실험 기능입니다.
@@ -16,6 +16,47 @@
 <p align="center"><sub>샘플 화면입니다. 계정 이름·숫자·구간은 예시이며 실제로 제공되는 한도 구간을 표시합니다.</sub></p>
 
 **English** · Track Codex limits and reset times across accounts in the macOS menu bar. Claude Code status line support is experimental. [Build and contribute](CONTRIBUTING.md#english) · [Report a bug or suggest a feature](https://github.com/hyun-seung/usage-buddy/issues/new/choose) · [Private security reports](SECURITY.md) · [MIT License](LICENSE)
+
+## 다운로드와 설치
+
+**[UsageBuddy 0.8.0 다운로드](https://github.com/hyun-seung/usage-buddy/releases/tag/v0.8.0)**
+
+macOS 14 이상을 대상으로 만든 Apple Silicon·Intel 범용 앱입니다. **현재 사전 릴리스는 로컬 서명(ad hoc)을 사용하며 Developer ID 서명과 Apple 공증을 받지 않았습니다.** 내려받은 앱은 macOS에서 실행이 차단될 수 있습니다. 실제 macOS 14 기기와 다른 Mac에서의 첫 설치는 아직 검증하지 않았습니다.
+
+### DMG로 설치하기
+
+1. 릴리스에서 [DMG](https://github.com/hyun-seung/usage-buddy/releases/download/v0.8.0/UsageBuddy-0.8.0-13-universal-local.dmg)와 [체크섬](https://github.com/hyun-seung/usage-buddy/releases/download/v0.8.0/UsageBuddy-0.8.0-13-universal-local.dmg.sha256)을 같은 폴더에 받습니다. 터미널에서 해당 폴더로 이동해 검사합니다.
+
+   ```sh
+   shasum -a 256 -c UsageBuddy-0.8.0-13-universal-local.dmg.sha256
+   ```
+
+2. 결과가 `OK`이면 기존 UsageBuddy를 종료하고 DMG를 엽니다. 앱을 **Applications**로 드래그해 설치하거나 교체합니다.
+3. DMG를 추출하고 **응용 프로그램 → UsageBuddy**를 실행합니다. 메뉴바에서 **더 보기 → UsageBuddy 정보**를 열어 버전을 확인합니다. Dock에는 상주하지 않습니다.
+4. 아래 [사용하기](#사용하기)에 따라 공식 CLI와 계정을 연결합니다. **설정 → 일반**에서 자동 실행과 필요한 알림을 켭니다.
+
+개발자를 확인할 수 없다는 경고가 나타나면 [Apple의 앱 실행 안내](https://support.apple.com/ko-kr/102445)를 참고하거나 아래 방법으로 직접 빌드하세요. 체크섬은 파일이 게시된 기준과 일치하는지 확인하는 값이며 Apple 공증을 대신하지 않습니다.
+
+### 소스에서 직접 빌드하기
+
+Apple Developer Program 가입 없이 Swift 6을 제공하는 macOS 개발 도구로 빌드할 수 있습니다.
+
+릴리스에서 [소스 ZIP](https://github.com/hyun-seung/usage-buddy/releases/download/v0.8.0/UsageBuddy-0.8.0-13-source.zip)과 [체크섬](https://github.com/hyun-seung/usage-buddy/releases/download/v0.8.0/UsageBuddy-0.8.0-13-source.zip.sha256)을 같은 폴더에 받습니다. 터미널에서 해당 폴더로 이동해 아래 명령을 실행합니다.
+
+```sh
+shasum -a 256 -c UsageBuddy-0.8.0-13-source.zip.sha256
+```
+
+결과가 `OK`이면 Finder에서 ZIP을 풀고, 같은 터미널에서 실행합니다.
+
+```sh
+cd UsageBuddy-0.8.0-13-source &&
+sh scripts/build-app.sh &&
+sh scripts/verify-app.sh .build/UsageBuddy.app &&
+open -R .build/UsageBuddy.app
+```
+
+Finder에 표시된 앱을 응용 프로그램 폴더에 복사한 뒤 실행합니다. Codex·Claude Code CLI는 별도로 설치해야 합니다. 기존 Claude Code 연결이 있다면 앱 설치 경로를 유지하세요. [설치와 수동 업데이트 상세 안내](docs/distribution.md)
 
 ## 주요 기능
 
@@ -172,7 +213,7 @@ native CLI의 자동 토큰 갱신까지 금지하는 것은 아니며 다른 �
 
 | 사용자 안내 | 설계·검증 |
 | --- | --- |
-| [설치와 업데이트](docs/distribution.md) | [배포 전 검사](docs/distribution.md#공개-전-확인) |
+| [설치와 업데이트](docs/distribution.md) | [배포 전 검사](docs/distribution.md#정식-서명-배포-전-확인) |
 | [메뉴바와 설정](docs/menubar-ui.md) | [요구사항](docs/requirements.md) |
 | [복수 계정·이메일·별명](docs/multi-account.md) | [아키텍처](docs/architecture.md) |
 | [부족·초기화 알림](docs/notifications.md) | [Codex·Claude 연결과 인증](docs/providers.md) |

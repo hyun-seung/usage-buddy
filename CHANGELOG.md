@@ -1,6 +1,6 @@
 # 변경 내역
 
-저장소의 개발 빌드 기준입니다. GitHub Release·정식 서명·공증 완료를 뜻하지 않습니다.
+각 버전의 변경 내역입니다. [0.8.0 사전 릴리스](https://github.com/hyun-seung/usage-buddy/releases/tag/v0.8.0)는 로컬 서명 빌드로 제공하며 Apple 공증을 받지 않았습니다.
 
 ## 0.8.0 (빌드 13) · 2027-01-02
 
